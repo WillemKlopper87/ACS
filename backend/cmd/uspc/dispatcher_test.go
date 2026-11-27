@@ -1585,3 +1585,25 @@ func TestTryDispatchSingleFlightPerDevice(t *testing.T) {
 		t.Errorf("job2 status = %s, want RPC_SENT (dispatched once job1 freed the device)", got2.Status)
 	}
 }
+
+// A Get result is stored in the job row, which any read-only operator can
+// list: secrets and subscriber identifiers must be masked there, as they are
+// in the parameter views (security review, batch 1).
+func TestHandleResponseStoresAMaskedResultDetail(t *testing.T) {
+	d, jobsRepo, jobID, msgID, _ := dispatchTestSetup(t)
+	resp := getResp(msgID, map[string]string{"SoftwareVersion": "11.0.7", "IMSI": "655010000000011", "X_TEST_Password": "hunter2-secret"})
+	if matched := d.handleResponse(agent, resp); !matched {
+		t.Fatal("handleResponse() = false")
+	}
+	gotJob, err := jobsRepo.ByID(context.Background(), jobID)
+	if err != nil {
+		t.Fatalf("ByID: %v", err)
+	}
+	stored := string(gotJob.ResultDetail)
+	if strings.Contains(stored, "655010000000011") || strings.Contains(stored, "hunter2-secret") {
+		t.Fatalf("job result_detail carries a raw secret or identifier: %s", stored)
+	}
+	if !strings.Contains(stored, "11.0.7") {
+		t.Fatalf("job result_detail lost a plain value: %s", stored)
+	}
+}

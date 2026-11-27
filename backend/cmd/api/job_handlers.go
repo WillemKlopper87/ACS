@@ -4,6 +4,7 @@ package main
 
 import (
 	"acs/internal/jobs"
+	"acs/internal/parameters"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -31,15 +32,17 @@ type jobResponse struct {
 
 func toJobResponse(job *jobs.Job) jobResponse {
 	resp := jobResponse{
-		CommandKey:   job.CommandKey,
-		DeviceID:     job.DeviceID,
-		Type:         job.Type,
-		Status:       job.Status,
-		CreatedAt:    job.CreatedAt.Format(time.RFC3339),
-		UpdatedAt:    job.UpdatedAt.Format(time.RFC3339),
-		FaultCode:    job.FaultCode,
-		FaultString:  job.FaultString,
-		ResultDetail: job.ResultDetail,
+		CommandKey:  job.CommandKey,
+		DeviceID:    job.DeviceID,
+		Type:        job.Type,
+		Status:      job.Status,
+		CreatedAt:   job.CreatedAt.Format(time.RFC3339),
+		UpdatedAt:   job.UpdatedAt.Format(time.RFC3339),
+		FaultCode:   job.FaultCode,
+		FaultString: job.FaultString,
+		// Masked on the way out as well as at the source: rows stored before
+		// results were masked may still hold raw secrets or identifiers.
+		ResultDetail: parameters.MaskResultDetail(job.ResultDetail),
 	}
 	if job.CompletedAt != nil {
 		s := job.CompletedAt.Format(time.RFC3339)
