@@ -41,6 +41,11 @@ func TestMaskResultDetail(t *testing.T) {
 			t.Fatalf("MaskResultDetail(%q) = %q", keep, got)
 		}
 	}
+	// Inside "params" every key is a parameter, dotted or not.
+	leaf := string(MaskResultDetail(json.RawMessage(`{"params":{"KeyPassphrase":"hunter2-wifi","IMSI":"` + imsi + `"}}`)))
+	if strings.Contains(leaf, "hunter2-wifi") || strings.Contains(leaf, imsi) {
+		t.Fatalf("an undotted key in params was not masked: %s", leaf)
+	}
 	// Keys holding parameter paths at the top level (GetParameterAttributes
 	// style) are masked by name too.
 	top := string(MaskResultDetail(json.RawMessage(`{"Device.Cellular.Interface.1.USIM.ICCID":"8927000000000000011"}`)))

@@ -35,8 +35,9 @@ func MaskResultDetail(raw json.RawMessage) json.RawMessage {
 	if json.Unmarshal(raw, &doc) != nil {
 		return raw
 	}
-	changed := maskPathValues(doc)
-	if params, ok := doc["params"].(map[string]any); ok && maskPathValues(params) {
+	changed := maskPathValues(doc, true)
+	// Inside "params" every key is a parameter, whatever it looks like.
+	if params, ok := doc["params"].(map[string]any); ok && maskPathValues(params, false) {
 		changed = true
 	}
 	if !changed {
@@ -49,13 +50,15 @@ func MaskResultDetail(raw json.RawMessage) json.RawMessage {
 	return out
 }
 
-// maskPathValues masks the string values of keys that look like parameter
-// paths, in place, and reports whether anything changed.
-func maskPathValues(m map[string]any) bool {
+// maskPathValues masks string values by their key's parameter name, in
+// place, and reports whether anything changed. With pathsOnly, only keys
+// that look like parameter paths are considered (a top-level detail mixes
+// paths with fields such as msg_type).
+func maskPathValues(m map[string]any, pathsOnly bool) bool {
 	changed := false
 	for k, v := range m {
 		s, ok := v.(string)
-		if !ok || !strings.Contains(k, ".") {
+		if !ok || (pathsOnly && !strings.Contains(k, ".")) {
 			continue
 		}
 		if masked := MaskForDisplay(k, s); masked != s {
