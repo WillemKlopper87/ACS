@@ -184,7 +184,7 @@ func TestDigestAuthenticator_Challenge(t *testing.T) {
 		t.Error("plain Challenge() must not set stale=true")
 	}
 	// The issued nonce must verify as ours.
-	params := parseDigestParams(strings.TrimPrefix(hdr, "Digest "))
+	params, _ := parseDigestParams(strings.TrimPrefix(hdr, "Digest "))
 	if _, valid := testAuthr.parseNonce(params["nonce"]); !valid {
 		t.Errorf("Challenge() issued nonce %q that parseNonce rejects", params["nonce"])
 	}
@@ -352,7 +352,7 @@ func TestDigest_ChallengeOffersBothAlgorithms(t *testing.T) {
 	// one gets a nonce this ACS will accept.
 	var nonces []string
 	for _, line := range lines {
-		params := parseDigestParams(strings.TrimPrefix(line, "Digest "))
+		params, _ := parseDigestParams(strings.TrimPrefix(line, "Digest "))
 		if _, valid := testAuthr.parseNonce(params["nonce"]); !valid {
 			t.Errorf("challenge line %q issued a nonce parseNonce rejects", line)
 		}
@@ -459,7 +459,7 @@ func TestDigest_ChallengeAlgorithmsNarrowsTheChallenge(t *testing.T) {
 
 	// Narrowing the challenge must not narrow what verifies: a device
 	// answering the offered algorithm still authenticates normally.
-	params := parseDigestParams(strings.TrimPrefix(lines[0], "Digest "))
+	params, _ := parseDigestParams(strings.TrimPrefix(lines[0], "Digest "))
 	if ok, _, _ := d.Verify(digestRequest(params["nonce"], "00000001", "s3cret")); !ok {
 		t.Error("a valid MD5 response against the narrowed challenge did not verify")
 	}
@@ -474,7 +474,7 @@ func TestDigest_ChallengeAlgorithmsSHA256Only(t *testing.T) {
 	if len(lines) != 1 || !strings.Contains(lines[0], "algorithm=SHA-256") {
 		t.Fatalf("Challenge() lines = %q, want a single SHA-256 line", lines)
 	}
-	params := parseDigestParams(strings.TrimPrefix(lines[0], "Digest "))
+	params, _ := parseDigestParams(strings.TrimPrefix(lines[0], "Digest "))
 	if ok, _, _ := d.Verify(algRequest(params["nonce"], "00000001", "s3cret", "SHA-256", sha256hex)); !ok {
 		t.Error("a valid SHA-256 response against the narrowed challenge did not verify")
 	}
@@ -520,5 +520,39 @@ func TestDigest_ChallengeResponseStaysSmall(t *testing.T) {
 	}
 	if total > 300 {
 		t.Errorf("challenge headers total %d bytes, want <= 300 — embedded CPE header buffers are small", total)
+	}
+}
+
+// Directive names are case-insensitive and may appear once: a repeated one
+// makes the whole header unusable, so no two readers can disagree about it.
+func TestParseDigestParamsRejectsDuplicateDirectives(t *testing.T) {
+	if _, ok := parseDigestParams(`username="a", realm="acs", username="b"`); ok {
+		t.Fatal("a repeated username was accepted")
+	}
+	if _, ok := parseDigestParams(`username="a", Username="b"`); ok {
+		t.Fatal("a repeated username in another case was accepted")
+	}
+	p, ok := parseDigestParams(`Username="a", realm="acs", nonce="n"`)
+	if !ok || p["username"] != "a" || p["realm"] != "acs" {
+		t.Fatalf("a well-formed header was refused or misread: %v %v", p, ok)
+	}
+}
+
+func TestDigestUsername(t *testing.T) {
+	for _, tc := range []struct {
+		header string
+		want   string
+		ok     bool
+	}{
+		{`Digest realm="acs", username="device-1", nonce="abc"`, "device-1", true},
+		{`dIgEsT Username="device-2", realm="acs"`, "device-2", true},
+		{`Digest realm="acs"`, "", true},
+		{`Basic YTpi`, "", false},
+		{`Digest username="x", username="acs-device"`, "", false},
+	} {
+		got, ok := DigestUsername(tc.header)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("DigestUsername(%q) = %q, %v; want %q, %v", tc.header, got, ok, tc.want, tc.ok)
+		}
 	}
 }

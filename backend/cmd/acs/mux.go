@@ -289,6 +289,14 @@ func productionCWMPGuard(next http.HandlerFunc) http.HandlerFunc {
 			// available; production onboarding uses the distinct constrained
 			// ACS_CWMP_BOOTSTRAP_* scope above, never this legacy identity.
 			sharedUsername := strings.TrimSpace(os.Getenv("ACS_DIGEST_USERNAME"))
+			// A Digest header that repeats a directive is refused outright:
+			// this guard and the verifier must read the same username.
+			if hasAuthScheme(authorization, "Digest") {
+				if _, wellFormed := auth.DigestUsername(authorization); !wellFormed {
+					http.Error(w, "malformed Digest authorization", http.StatusForbidden)
+					return
+				}
+			}
 			if sharedUsername != "" && hasAuthScheme(authorization, "Digest") && digestAuthorizationUsername(authorization) == sharedUsername {
 				http.Error(w, "shared CWMP credential is not permitted in production", http.StatusForbidden)
 				return
@@ -312,16 +320,7 @@ func hasAuthScheme(header, scheme string) bool {
 // only to reject use of the configured shared username at the production
 // boundary before that compatibility credential can enter a CWMP session.
 func digestAuthorizationUsername(header string) string {
-	parts := strings.SplitN(header, " ", 2)
-	if len(parts) != 2 || !strings.EqualFold(parts[0], "Digest") {
-		return ""
-	}
-	for _, directive := range strings.Split(parts[1], ",") {
-		kv := strings.SplitN(strings.TrimSpace(directive), "=", 2)
-		if len(kv) != 2 || !strings.EqualFold(strings.TrimSpace(kv[0]), "username") {
-			continue
-		}
-		return strings.Trim(strings.TrimSpace(kv[1]), `"`)
-	}
-	return ""
+	// The verifier's own parser, so the two can never read different names.
+	username, _ := auth.DigestUsername(header)
+	return username
 }

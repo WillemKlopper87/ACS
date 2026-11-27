@@ -186,3 +186,26 @@ func TestDigestAuthorizationUsername(t *testing.T) {
 		})
 	}
 }
+
+// A Digest header that names a username twice must not slip the shared
+// credential past this guard: the guard and the verifier would otherwise
+// read different usernames (security review, batch 1).
+func TestProductionCWMPGuardRejectsDuplicateDigestDirectives(t *testing.T) {
+	t.Setenv("ACS_DEPLOYMENT_PROFILE", "production")
+	t.Setenv("ACS_DIGEST_USERNAME", "acs-device")
+	for _, header := range []string{
+		`Digest username="cpe-1", realm="acs", username="acs-device", nonce="n", uri="/cwmp", response="x"`,
+		`Digest username="acs-device", realm="acs", Username="cpe-1", nonce="n", uri="/cwmp", response="x"`,
+		`Digest username="cpe-1", nonce="n", nonce="m", uri="/cwmp", response="x"`,
+	} {
+		called := false
+		guard := productionCWMPGuard(func(w http.ResponseWriter, r *http.Request) { called = true })
+		req := httptest.NewRequest(http.MethodPost, "https://acs.example/cwmp", strings.NewReader(""))
+		req.Header.Set("Authorization", header)
+		rec := httptest.NewRecorder()
+		guard(rec, req)
+		if called || rec.Code != http.StatusForbidden {
+			t.Fatalf("%s: called=%v status=%d, want refused with 403", header, called, rec.Code)
+		}
+	}
+}
