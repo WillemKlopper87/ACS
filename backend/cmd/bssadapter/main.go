@@ -660,6 +660,10 @@ type handler struct {
 	faultCursor struct {
 		at time.Time
 		id string
+		// failedID and failures count consecutive failed attempts at the
+		// event after the cursor (see maxFaultIngestAttempts).
+		failedID string
+		failures int
 	}
 	logger   *slog.Logger
 	mappings *bss.Repository

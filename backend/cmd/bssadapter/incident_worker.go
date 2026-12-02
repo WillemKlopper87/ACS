@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -258,6 +259,15 @@ func (h *handler) processEscalations(ctx context.Context) {
 // faultIngestLookback is how far back fault ingestion starts after a restart.
 const faultIngestLookback = 10 * time.Minute
 
+// faultIngestSettle is how old a fault must be (by received_at) before it is
+// read, so a transaction that started earlier but commits later is not
+// passed by the cursor. Inserts are single statements; this is generous.
+const faultIngestSettle = 15 * time.Second
+
+// maxFaultIngestAttempts is how many ticks a fault that keeps failing is
+// retried before it is skipped, so one broken event cannot stop alerting.
+const maxFaultIngestAttempts = 5
+
 // ingestTMFFaults turns DeviceFault events into incidents. It walks events in
 // the order the ACS received them (received_at, then id), page by page, and
 // remembers where it stopped: events dated in the future, or a burst of them,
@@ -273,13 +283,25 @@ func (h *handler) ingestTMFFaults(ctx context.Context) {
 		h.faultCursor.at = time.Now().UTC().Add(-faultIngestLookback)
 	}
 	for {
-		events, err := h.mappings.ListFaultEventsAfter(ctx, h.faultCursor.at, h.faultCursor.id, webhookBatchSize)
+		events, err := h.mappings.ListFaultEventsAfter(ctx, h.faultCursor.at, h.faultCursor.id, faultIngestSettle, webhookBatchSize)
 		if err != nil {
 			h.logger.Error("failed to list TMF fault events for incident ingestion", "err", err)
 			return
 		}
 		for _, event := range events {
-			h.ingestTMFFault(ctx, policies, event)
+			if err := h.ingestTMFFault(ctx, policies, event); err != nil {
+				if h.faultCursor.failedID != event.ID {
+					h.faultCursor.failedID, h.faultCursor.failures = event.ID, 0
+				}
+				h.faultCursor.failures++
+				if h.faultCursor.failures < maxFaultIngestAttempts {
+					// Retry this event on the next tick; do not pass it.
+					h.logger.Warn("TMF fault ingestion failed; will retry", "err", err, "event_id", event.ID, "attempt", h.faultCursor.failures)
+					return
+				}
+				h.logger.Error("TMF fault ingestion keeps failing; skipping the event", "err", err, "event_id", event.ID, "attempts", h.faultCursor.failures)
+			}
+			h.faultCursor.failedID, h.faultCursor.failures = "", 0
 			h.faultCursor.at, h.faultCursor.id = event.ReceivedAt, event.ID
 		}
 		if len(events) < webhookBatchSize {
@@ -288,27 +310,28 @@ func (h *handler) ingestTMFFaults(ctx context.Context) {
 	}
 }
 
-func (h *handler) ingestTMFFault(ctx context.Context, policies []alerting.Policy, event bss.EventRecord) {
+// ingestTMFFault opens (or refreshes) the incident for one DeviceFault event.
+// It returns an error only for a failure worth retrying (the database); an
+// event that is malformed or matches no policy is done with and returns nil.
+func (h *handler) ingestTMFFault(ctx context.Context, policies []alerting.Policy, event bss.EventRecord) error {
 	if strings.TrimSpace(event.AccountID) == "" || strings.TrimSpace(event.DeviceID) == "" {
-		return
+		return nil
 	}
 	var body struct{ Protocol, JobID, FaultCode, Message string }
 	if json.Unmarshal(event.Payload, &body) != nil || body.Message == "" {
-		return
+		return nil
 	}
 	groupIDs, err := h.alertPolicies.GroupIDsForDevice(ctx, event.DeviceID)
 	if err != nil {
-		h.logger.Error("failed to resolve CPE alert groups", "err", err, "device_id", event.DeviceID)
-		return
+		return fmt.Errorf("resolve CPE alert groups: %w", err)
 	}
 	tier, accountKey, err := h.alertPolicies.Mapping(ctx, event.AccountID, event.DeviceID)
 	if err != nil {
-		h.logger.Error("failed to resolve customer tier", "err", err, "device_id", event.DeviceID)
-		return
+		return fmt.Errorf("resolve customer tier: %w", err)
 	}
 	p, ok := alerting.Resolve(policies, alerting.Target{TenantID: event.AccountID, AccountKey: accountKey, CustomerTier: tier, GroupIDs: groupIDs, DeviceID: event.DeviceID})
 	if !ok {
-		return
+		return nil
 	}
 	priority := alerting.Classify(p, body.FaultCode, false)
 	// Escalation counts from when the ACS received the fault, not from a
@@ -316,10 +339,12 @@ func (h *handler) ingestTMFFault(ctx context.Context, policies []alerting.Policy
 	next := event.ReceivedAt.Add(firstEscalationDelay(p))
 	incident, created, err := h.alertIncidents.OpenWithCreated(ctx, event.AccountID, event.DeviceID, telemetry.ConditionKey(body.Protocol, event.DeviceID, body.FaultCode), priority, body.Message, &next, map[string]any{"event_id": event.ID, "fault_code": body.FaultCode, "protocol": body.Protocol, "job_id": body.JobID})
 	if err != nil {
-		h.logger.Error("failed to open CPE incident", "err", err, "event_id", event.ID)
-	} else if created {
+		return fmt.Errorf("open CPE incident: %w", err)
+	}
+	if created {
 		h.notifyIncident(ctx, "ALERT_OPENED", incident)
 	}
+	return nil
 }
 
 func (h *handler) notifyIncident(ctx context.Context, eventType string, incident *alerting.Incident) {

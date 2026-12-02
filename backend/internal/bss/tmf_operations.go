@@ -148,13 +148,19 @@ func (r *Repository) ListEvents(ctx context.Context, accountID string, limit int
 // ListFaultEventsAfter returns DeviceFault events received after the cursor
 // (received_at, id), oldest first, across every customer. Fault ingestion
 // walks this instead of the newest events by sender-chosen time.
-func (r *Repository) ListFaultEventsAfter(ctx context.Context, afterAt time.Time, afterID string, limit int) ([]EventRecord, error) {
+//
+// received_at is set when the inserting transaction starts, so a row can
+// become visible after one with a later received_at. Only rows received
+// more than settle ago (by the database clock) are returned, so a cursor
+// built from these rows never passes one that has not committed yet.
+func (r *Repository) ListFaultEventsAfter(ctx context.Context, afterAt time.Time, afterID string, settle time.Duration, limit int) ([]EventRecord, error) {
 	if afterID == "" {
 		afterID = "00000000-0000-0000-0000-000000000000"
 	}
 	rows, err := r.db.QueryContext(ctx, `SELECT id,source_key,COALESCE(account_id,''),COALESCE(device_id::text,''),COALESCE(service_id::text,''),event_type,event_time,payload,received_at
 		FROM tmf_events WHERE event_type = 'DeviceFault' AND (received_at, id) > ($1::timestamptz, $2::uuid)
-		ORDER BY received_at, id LIMIT $3`, afterAt, afterID, limit)
+		  AND received_at < now() - make_interval(secs => $4::float8)
+		ORDER BY received_at, id LIMIT $3`, afterAt, afterID, limit, settle.Seconds())
 	if err != nil {
 		return nil, fmt.Errorf("list fault events: %w", err)
 	}
