@@ -66,10 +66,13 @@ export ACS_BSS_ADAPTER_URL="http://127.0.0.1:8090"
 # into plaintext WebSocket/MQTT for lab/field-test compatibility. Production
 # requires ACS_USP_TLS_CERT/KEY, ACS_USP_CLIENT_CA_CERT, a restrictive CIDR
 # allowlist, and a pre-provisioned per-agent certificate principal.
+# Plaintext USP has no client identity, so uspc refuses to serve it beyond
+# loopback unless ACS_USP_ALLOWED_CIDRS names the agents' networks. To let a
+# lab CPE in, set both listeners to ":9877"/":1883" and set the CIDRs.
 export ACS_USP_CONTROLLER_ID="acs-controller-$(openssl rand -hex 8)"
 export ACS_USP_POSTGRES_DSN="\$ACS_POSTGRES_DSN"
-export ACS_USP_WS_ADDR=":9877"
-export ACS_USP_MQTT_ADDR=":1883"
+export ACS_USP_WS_ADDR="127.0.0.1:9877"
+export ACS_USP_MQTT_ADDR="127.0.0.1:1883"
 export ACS_USP_HTTP_ADDR="127.0.0.1:8092"
 export ACS_USP_ALLOW_PLAINTEXT="true"
 export ACS_USP_TLS_CERT=""
@@ -194,10 +197,10 @@ else
     echo 'export ACS_USP_POSTGRES_DSN="$ACS_POSTGRES_DSN"' >> "$SECRETS_FILE"
   fi
   if ! grep -q '^export ACS_USP_WS_ADDR=' "$SECRETS_FILE"; then
-    echo 'export ACS_USP_WS_ADDR=":9877"' >> "$SECRETS_FILE"
+    echo 'export ACS_USP_WS_ADDR="127.0.0.1:9877"' >> "$SECRETS_FILE"
   fi
   if ! grep -q '^export ACS_USP_MQTT_ADDR=' "$SECRETS_FILE"; then
-    echo 'export ACS_USP_MQTT_ADDR=":1883"' >> "$SECRETS_FILE"
+    echo 'export ACS_USP_MQTT_ADDR="127.0.0.1:1883"' >> "$SECRETS_FILE"
   fi
   if ! grep -q '^export ACS_USP_HTTP_ADDR=' "$SECRETS_FILE"; then
     echo 'export ACS_USP_HTTP_ADDR="127.0.0.1:8092"' >> "$SECRETS_FILE"
