@@ -61,11 +61,11 @@ func bootstrapGraduationTestDeps(t *testing.T, root string) (bootstrapGraduation
 			}
 			return device, nil
 		},
-		ensurePending: func(_ context.Context, deviceID string) (*credentials.Credential, error) {
+		ensurePending: func(_ context.Context, deviceID string) (*credentials.Credential, bool, error) {
 			if deviceID != device.ID {
 				t.Fatalf("pending credential device = %q, want %q", deviceID, device.ID)
 			}
-			return cred, nil
+			return cred, false, nil
 		},
 		credentialByID: func(_ context.Context, id string) (*credentials.Credential, error) {
 			if id != cred.ID {

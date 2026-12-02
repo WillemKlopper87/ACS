@@ -117,6 +117,19 @@ groups:
           summary: "New-device registrations refused at the per-source limit"
           description: "One source address tried to register more never-seen serials than ACS_CWMP_MAX_NEW_DEVICES_PER_SOURCE_PER_HOUR allows. A large site behind one NAT address needs the limit raised; anything else is worth a look in acs.log (\"bootstrap registration refused\")."
 
+      - alert: BootstrapPendingReplaced
+        # Each bootstrap Inform mints a new pending credential and revokes
+        # the previous one. A device retrying bootstrap does this now and
+        # then; many in an hour means a device stuck in a bootstrap loop, or
+        # someone holding the bootstrap credential racing real routers.
+        expr: sum(increase(acs_cwmp_auth_total{result="bootstrap_pending_replaced"}[1h])) > 50
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Many pending device credentials replaced by bootstrap"
+          description: "More than 50 bootstrap Informs in an hour replaced a device's pending credential. Check acs.log (\"bootstrap Inform replaced a pending credential\") for one serial from several sources."
+
       - alert: TransferEndpointRejections
         expr: sum(rate(acs_http_requests_total{service="api",route=~"PUT /api/v1/uploads/.*",status="4xx"}[5m])) > 0.2
         for: 10m

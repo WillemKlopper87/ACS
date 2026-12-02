@@ -44,13 +44,19 @@ func TestBootstrapRotatesInsteadOfReservingPendingCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	first, err := repo.EnsurePendingCWMPDigest(ctx, device.ID)
+	first, replaced, err := repo.EnsurePendingCWMPDigest(ctx, device.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := repo.EnsurePendingCWMPDigest(ctx, device.ID)
+	if replaced {
+		t.Fatal("the first pending credential reported replacing one")
+	}
+	second, replaced, err := repo.EnsurePendingCWMPDigest(ctx, device.ID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !replaced {
+		t.Fatal("rotating a pending credential did not report the replacement")
 	}
 	if second.ID == first.ID || second.Password == first.Password {
 		t.Fatal("a second bootstrap Inform was handed the same PENDING credential")
