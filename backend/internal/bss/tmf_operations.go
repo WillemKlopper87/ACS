@@ -26,6 +26,9 @@ type EventRecord struct {
 	// customer the event belongs to and its per-customer sequence number.
 	CustomerID string
 	Seq        int64
+	// ReceivedAt is when the ACS stored the event (server time), unlike
+	// EventTime, which the sender chooses.
+	ReceivedAt time.Time
 }
 type ServiceProblemRecord struct {
 	ID, ExternalID, AccountID, ServiceID, Status, Priority, ProblemType, Description string
@@ -135,6 +138,31 @@ func (r *Repository) ListEvents(ctx context.Context, accountID string, limit int
 	for rows.Next() {
 		var e EventRecord
 		if err := rows.Scan(&e.ID, &e.SourceKey, &e.AccountID, &e.DeviceID, &e.ServiceID, &e.EventType, &e.EventTime, &e.Payload); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// ListFaultEventsAfter returns DeviceFault events received after the cursor
+// (received_at, id), oldest first, across every customer. Fault ingestion
+// walks this instead of the newest events by sender-chosen time.
+func (r *Repository) ListFaultEventsAfter(ctx context.Context, afterAt time.Time, afterID string, limit int) ([]EventRecord, error) {
+	if afterID == "" {
+		afterID = "00000000-0000-0000-0000-000000000000"
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT id,source_key,COALESCE(account_id,''),COALESCE(device_id::text,''),COALESCE(service_id::text,''),event_type,event_time,payload,received_at
+		FROM tmf_events WHERE event_type = 'DeviceFault' AND (received_at, id) > ($1::timestamptz, $2::uuid)
+		ORDER BY received_at, id LIMIT $3`, afterAt, afterID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list fault events: %w", err)
+	}
+	defer rows.Close()
+	var out []EventRecord
+	for rows.Next() {
+		var e EventRecord
+		if err := rows.Scan(&e.ID, &e.SourceKey, &e.AccountID, &e.DeviceID, &e.ServiceID, &e.EventType, &e.EventTime, &e.Payload, &e.ReceivedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, e)

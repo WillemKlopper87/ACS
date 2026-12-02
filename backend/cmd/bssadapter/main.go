@@ -655,6 +655,12 @@ func withMaxBody(next http.Handler) http.Handler {
 }
 
 type handler struct {
+	// faultCursor is where fault ingestion stopped: the received_at and id
+	// of the last DeviceFault event it read. Only the incident loop uses it.
+	faultCursor struct {
+		at time.Time
+		id string
+	}
 	logger   *slog.Logger
 	mappings *bss.Repository
 	// requireCustomerBound accepts only OAuth clients bound to a customer

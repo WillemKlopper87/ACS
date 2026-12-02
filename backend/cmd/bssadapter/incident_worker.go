@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"acs/internal/alerting"
+	"acs/internal/bss"
 	"acs/internal/tmf/telemetry"
 )
 
@@ -254,47 +255,70 @@ func (h *handler) processEscalations(ctx context.Context) {
 	}
 }
 
+// faultIngestLookback is how far back fault ingestion starts after a restart.
+const faultIngestLookback = 10 * time.Minute
+
+// ingestTMFFaults turns DeviceFault events into incidents. It walks events in
+// the order the ACS received them (received_at, then id), page by page, and
+// remembers where it stopped: events dated in the future, or a burst of them,
+// cannot crowd a real fault out, and an event already ingested is not read
+// again (so it cannot reopen an incident that has since recovered).
 func (h *handler) ingestTMFFaults(ctx context.Context) {
-	events, err := h.mappings.ListEvents(ctx, "", webhookBatchSize)
-	if err != nil {
-		h.logger.Error("failed to list TMF events for incident ingestion", "err", err)
-		return
-	}
 	policies, err := h.alertPolicies.List(ctx)
 	if err != nil {
 		h.logger.Error("failed to list alert policies", "err", err)
 		return
 	}
-	for _, event := range events {
-		if event.EventType != "DeviceFault" || strings.TrimSpace(event.AccountID) == "" || strings.TrimSpace(event.DeviceID) == "" {
-			continue
-		}
-		var body struct{ Protocol, JobID, FaultCode, Message string }
-		if json.Unmarshal(event.Payload, &body) != nil || body.Message == "" {
-			continue
-		}
-		groupIDs, err := h.alertPolicies.GroupIDsForDevice(ctx, event.DeviceID)
+	if h.faultCursor.at.IsZero() {
+		h.faultCursor.at = time.Now().UTC().Add(-faultIngestLookback)
+	}
+	for {
+		events, err := h.mappings.ListFaultEventsAfter(ctx, h.faultCursor.at, h.faultCursor.id, webhookBatchSize)
 		if err != nil {
-			h.logger.Error("failed to resolve CPE alert groups", "err", err, "device_id", event.DeviceID)
-			continue
+			h.logger.Error("failed to list TMF fault events for incident ingestion", "err", err)
+			return
 		}
-		tier, accountKey, err := h.alertPolicies.Mapping(ctx, event.AccountID, event.DeviceID)
-		if err != nil {
-			h.logger.Error("failed to resolve customer tier", "err", err, "device_id", event.DeviceID)
-			continue
+		for _, event := range events {
+			h.ingestTMFFault(ctx, policies, event)
+			h.faultCursor.at, h.faultCursor.id = event.ReceivedAt, event.ID
 		}
-		p, ok := alerting.Resolve(policies, alerting.Target{TenantID: event.AccountID, AccountKey: accountKey, CustomerTier: tier, GroupIDs: groupIDs, DeviceID: event.DeviceID})
-		if !ok {
-			continue
+		if len(events) < webhookBatchSize {
+			return
 		}
-		priority := alerting.Classify(p, body.FaultCode, false)
-		next := event.EventTime.Add(firstEscalationDelay(p))
-		incident, created, err := h.alertIncidents.OpenWithCreated(ctx, event.AccountID, event.DeviceID, telemetry.ConditionKey(body.Protocol, event.DeviceID, body.FaultCode), priority, body.Message, &next, map[string]any{"event_id": event.ID, "fault_code": body.FaultCode, "protocol": body.Protocol, "job_id": body.JobID})
-		if err != nil {
-			h.logger.Error("failed to open CPE incident", "err", err, "event_id", event.ID)
-		} else if created {
-			h.notifyIncident(ctx, "ALERT_OPENED", incident)
-		}
+	}
+}
+
+func (h *handler) ingestTMFFault(ctx context.Context, policies []alerting.Policy, event bss.EventRecord) {
+	if strings.TrimSpace(event.AccountID) == "" || strings.TrimSpace(event.DeviceID) == "" {
+		return
+	}
+	var body struct{ Protocol, JobID, FaultCode, Message string }
+	if json.Unmarshal(event.Payload, &body) != nil || body.Message == "" {
+		return
+	}
+	groupIDs, err := h.alertPolicies.GroupIDsForDevice(ctx, event.DeviceID)
+	if err != nil {
+		h.logger.Error("failed to resolve CPE alert groups", "err", err, "device_id", event.DeviceID)
+		return
+	}
+	tier, accountKey, err := h.alertPolicies.Mapping(ctx, event.AccountID, event.DeviceID)
+	if err != nil {
+		h.logger.Error("failed to resolve customer tier", "err", err, "device_id", event.DeviceID)
+		return
+	}
+	p, ok := alerting.Resolve(policies, alerting.Target{TenantID: event.AccountID, AccountKey: accountKey, CustomerTier: tier, GroupIDs: groupIDs, DeviceID: event.DeviceID})
+	if !ok {
+		return
+	}
+	priority := alerting.Classify(p, body.FaultCode, false)
+	// Escalation counts from when the ACS received the fault, not from a
+	// time the sender chose.
+	next := event.ReceivedAt.Add(firstEscalationDelay(p))
+	incident, created, err := h.alertIncidents.OpenWithCreated(ctx, event.AccountID, event.DeviceID, telemetry.ConditionKey(body.Protocol, event.DeviceID, body.FaultCode), priority, body.Message, &next, map[string]any{"event_id": event.ID, "fault_code": body.FaultCode, "protocol": body.Protocol, "job_id": body.JobID})
+	if err != nil {
+		h.logger.Error("failed to open CPE incident", "err", err, "event_id", event.ID)
+	} else if created {
+		h.notifyIncident(ctx, "ALERT_OPENED", incident)
 	}
 }
 
