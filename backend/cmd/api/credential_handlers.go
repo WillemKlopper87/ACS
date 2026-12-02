@@ -218,6 +218,10 @@ func (h *handler) activateDeviceCredential(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
+	if errors.Is(err, credentials.ErrNotPending) {
+		http.Error(w, "only a PENDING credential can be activated", http.StatusConflict)
+		return
+	}
 	if err != nil {
 		h.logger.Error("failed to activate credential", "err", err, "credential_id", credID)
 		http.Error(w, "internal error", http.StatusInternalServerError)

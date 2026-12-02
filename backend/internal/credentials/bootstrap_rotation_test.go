@@ -2,6 +2,7 @@ package credentials_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 
@@ -70,5 +71,13 @@ func TestBootstrapRotatesInsteadOfReservingPendingCredential(t *testing.T) {
 	}
 	if old.Status != credentials.StatusRevoked {
 		t.Fatalf("earlier PENDING credential status = %q, want REVOKED", old.Status)
+	}
+	// A device authenticating with the revoked credential just as it was
+	// revoked must not bring it back: Activate only promotes PENDING.
+	if _, err := repo.Activate(ctx, first.ID); !errors.Is(err, credentials.ErrNotPending) {
+		t.Fatalf("Activate(revoked) err = %v, want ErrNotPending", err)
+	}
+	if old, _ := repo.ByID(ctx, first.ID); old.Status != credentials.StatusRevoked {
+		t.Fatalf("revoked credential status after Activate = %q, want REVOKED", old.Status)
 	}
 }

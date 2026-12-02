@@ -52,6 +52,9 @@ func SubscriberIdentifierKind(path string) string {
 // subscriber-identity access. IMSI keeps its MCC+MNC (network, not person)
 // and IMEI its 8-digit TAC (device model); every kind keeps the last four
 // characters so operators can tell SIMs apart. Secrets mask entirely.
+// It counts characters, not bytes, so masking an already-masked value
+// returns it unchanged (job results are masked when stored and again when
+// served).
 func MaskSubscriberIdentifier(kind, value string) string {
 	if kind == "" {
 		return value
@@ -73,10 +76,11 @@ func MaskSubscriberIdentifier(kind, value string) string {
 		keepHead = 2 // "89" telecom industry prefix
 	}
 	const keepTail = 4
-	if len(value) <= keepHead+keepTail {
-		return strings.Repeat("•", len(value))
+	runes := []rune(value)
+	if len(runes) <= keepHead+keepTail {
+		return strings.Repeat("•", len(runes))
 	}
-	return value[:keepHead] + strings.Repeat("•", len(value)-keepHead-keepTail) + value[len(value)-keepTail:]
+	return string(runes[:keepHead]) + strings.Repeat("•", len(runes)-keepHead-keepTail) + string(runes[len(runes)-keepTail:])
 }
 
 // RedactSubscriberIdentifiers returns a copy of cached with subscriber
