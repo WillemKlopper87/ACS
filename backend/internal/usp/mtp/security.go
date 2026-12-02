@@ -68,6 +68,37 @@ func verifyMQTTReplyTopic(p *principal.Principal, replyTopic string) error {
 	return nil
 }
 
+// labTopicAllowed is the MQTT ACL when no certificate principal is configured
+// (lab). Without identity it cannot confine an agent to its own topic, but it
+// keeps the controller's side to the controller: agents publish only to the
+// controller topic (or its v3.1.1 reply-to form), never to another agent's
+// topic as if they were the controller; and they may not subscribe to the
+// controller topic, to a filter that covers it, or with a '+' wildcard.
+func labTopicAllowed(controllerTopic, topic string, write bool) bool {
+	if write {
+		return topic == controllerTopic || strings.HasPrefix(topic, controllerTopic+"/")
+	}
+	if strings.Contains(topic, "+") {
+		return false
+	}
+	if strings.Contains(topic, "#") {
+		prefix, ok := strings.CutSuffix(topic, "#")
+		if !ok || strings.Contains(prefix, "#") {
+			return false // malformed filter
+		}
+		if prefix == "" {
+			return false // "#" alone
+		}
+		prefix = strings.TrimSuffix(prefix, "/")
+		// "P/#" matches P itself and everything below it.
+		if controllerTopic == prefix || strings.HasPrefix(controllerTopic, prefix+"/") {
+			return false
+		}
+		return true
+	}
+	return topic != controllerTopic && !strings.HasPrefix(topic, controllerTopic+"/")
+}
+
 // mqttTopicAllowed is the production MQTT ACL derived from the authenticated
 // principal. An agent may publish only to the controller topic (MQTT 5) or to
 // the controller's MQTT 3.1.1 reply-to form naming its own response topic. It
