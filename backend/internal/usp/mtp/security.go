@@ -78,7 +78,10 @@ func labTopicAllowed(controllerTopic, topic string, write bool) bool {
 	if write {
 		return topic == controllerTopic || strings.HasPrefix(topic, controllerTopic+"/")
 	}
-	if strings.Contains(topic, "+") {
+	// '$'-prefixed filters are broker forms ($share/<group>/<filter>,
+	// $queue/, $SYS/) whose real filter is not the string itself; no agent
+	// needs one.
+	if strings.HasPrefix(topic, "$") || strings.Contains(topic, "+") {
 		return false
 	}
 	if strings.Contains(topic, "#") {

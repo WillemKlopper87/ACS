@@ -81,6 +81,10 @@ func TestMQTTLabTopicACL(t *testing.T) {
 		{"/usp/#", false, false},
 		{"#", false, false},
 		{"/usp/+", false, false},
+		{"$share/g/usp/controller", false, false}, // MQTT 5 shared subscription
+		{"$SHARE/g/#", false, false},
+		{"$queue/usp/controller", false, false},
+		{"$SYS/broker/clients", false, false},
 		{"/usp/agent-one", false, true},
 		{"/usp/agent-one/#", false, true},
 	}
