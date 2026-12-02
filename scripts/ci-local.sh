@@ -150,7 +150,7 @@ if [ "$WITH_IMAGES" = "1" ]; then
   for svc in acs api bssadapter uspc migrate; do
     docker build -q -f "backend/Dockerfile.$svc" -t "acs-$svc:ci" backend >/dev/null 2>&1 && ok "build acs-$svc" || bad "build acs-$svc"
   done
-  [ -f frontend/Dockerfile ] && { docker build -q -t acs-frontend:ci frontend >/dev/null 2>&1 && ok "build acs-frontend" || bad "build acs-frontend"; }
+  [ -f frontend/Dockerfile ] && { docker build -q --build-arg APK_UPGRADE_DATE="$(date +%F)" -t acs-frontend:ci frontend >/dev/null 2>&1 && ok "build acs-frontend" || bad "build acs-frontend"; }
   trivy_args=(image --quiet --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1)
   mounts=(-v /var/run/docker.sock:/var/run/docker.sock)
   if [ -f .trivyignore.yaml ]; then
