@@ -10,10 +10,16 @@ import (
 	"github.com/google/uuid"
 )
 
-// EnsurePendingCWMPDigest returns the one pending CPE->ACS Digest credential
-// for a device, creating it when necessary. The device row is locked for the
-// transaction so concurrent bootstrap Informs cannot create multiple live
+// EnsurePendingCWMPDigest mints a new pending CPE->ACS Digest credential for
+// a device and revokes any earlier pending one. The device row is locked for
+// the transaction so concurrent bootstrap Informs cannot create multiple live
 // pending identities for the same device.
+//
+// It never hands out an existing pending credential: the bootstrap credential
+// is shared by every unprovisioned router, so whoever holds it can send a
+// bootstrap Inform for a serial that is mid-graduation. Re-serving the pending
+// secret would give them the real router's credential. A device that retries
+// bootstrap simply gets the new one.
 //
 // The credential remains PENDING until cmd/acs receives a later Inform that
 // authenticates with it and whose OUI/ProductClass/Serial resolves to this same
@@ -37,19 +43,11 @@ func (r *Repository) EnsurePendingCWMPDigest(ctx context.Context, deviceID strin
 		return nil, fmt.Errorf("lock bootstrap device: %w", err)
 	}
 
-	row := tx.QueryRowContext(ctx, `
-		SELECT `+credColumns+` FROM device_credentials
-		WHERE device_id = $1 AND credential_type = $2 AND status = $3
-		ORDER BY version DESC LIMIT 1`, deviceID, TypeCWMPDigest, StatusPending)
-	cred, err := r.scanCredential(row)
-	if err == nil {
-		if err := tx.Commit(); err != nil {
-			return nil, fmt.Errorf("commit existing pending CWMP credential tx: %w", err)
-		}
-		return cred, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE device_credentials SET status = $3, revoked_at = now()
+		WHERE device_id = $1 AND credential_type = $2 AND status = $4`,
+		deviceID, TypeCWMPDigest, StatusRevoked, StatusPending); err != nil {
+		return nil, fmt.Errorf("revoke earlier pending CWMP credential: %w", err)
 	}
 
 	username, password, err := GenerateUsernamePasswordForType(TypeCWMPDigest)
@@ -70,12 +68,12 @@ func (r *Repository) EnsurePendingCWMPDigest(ctx context.Context, deviceID strin
 
 	id := uuid.New().String()
 	commandKey := bootstrapCommandKey(id)
-	row = tx.QueryRowContext(ctx, `
+	row := tx.QueryRowContext(ctx, `
 		INSERT INTO device_credentials (id, device_id, credential_type, version, username, password, command_key)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		RETURNING `+credColumns,
 		id, deviceID, TypeCWMPDigest, nextVersion, username, encryptedPassword, commandKey)
-	cred, err = r.scanCredential(row)
+	cred, err := r.scanCredential(row)
 	if err != nil {
 		return nil, err
 	}
