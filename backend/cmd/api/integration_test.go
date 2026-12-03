@@ -968,6 +968,19 @@ func TestIntegration_ServiceIdentity(t *testing.T) {
 	if r := e.call(testServiceToken, "POST", "/api/v1/auth/ticket", map[string]string{"device_id": "d", "purpose": "cli"}); r.code != 403 {
 		t.Errorf("service mint browser ticket → %d, want 403", r.code)
 	}
+	// The web-GUI proxy is any-method; a path ending in /parameters must
+	// not carry the service token into it.
+	if r := e.call(testServiceToken, "PUT", "/api/v1/devices/"+devA+"/webgui/proxy/x/parameters", map[string]any{"parameters": []any{}}); r.code != 403 {
+		t.Errorf("service PUT via web-GUI proxy → %d, want 403", r.code)
+	}
+	for _, p := range []string{"/api/v1/devices/ids", "/api/v1/devices/summary"} {
+		if r := e.call(testServiceToken, "GET", p, nil); r.code != 403 {
+			t.Errorf("service GET %s → %d, want 403", p, r.code)
+		}
+	}
+	if r := e.call(testServiceToken, "GET", "/api/v1/devices/"+devA+"/parameter-names", nil); r.code == 403 || r.code == 401 {
+		t.Errorf("service GET parameter-names → %d, want allowed", r.code)
+	}
 }
 
 // TestIntegration_SessionRevocation: logout and password change must
