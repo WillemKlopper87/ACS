@@ -93,8 +93,18 @@ func (h *handler) createTMF688Hub(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "ErrInvalidRequest", "callback, secret, and eventTypes are required")
 		return
 	}
+	if !validIdentifier(strings.TrimSpace(req.AccountID)) {
+		writeError(w, 400, "ErrInvalidRequest", "accountId is too long or has control characters")
+		return
+	}
 	claims, ok := h.tmfPrincipal(w, r, bss.ScopeTMFWrite)
 	if !ok || !h.accountAllowed(w, r, claims, strings.TrimSpace(req.AccountID)) {
+		return
+	}
+	// The hub is a webhook subscription like /bss/v1/webhooks, with the
+	// same save-time checks of its target.
+	if err := h.checkWebhookTarget(r.Context(), req.Callback, req.Secret); err != nil {
+		writeError(w, 400, "ErrInvalidRequest", err.Error())
 		return
 	}
 	var account *string
@@ -104,6 +114,7 @@ func (h *handler) createTMF688Hub(w http.ResponseWriter, r *http.Request) {
 	}
 	sub, err := h.webhooks.CreateSubscription(r.Context(), account, req.Callback, req.Secret, req.EventTypes)
 	if err != nil {
+		h.logger.Error("failed to create TMF688 hub", "err", err)
 		writeError(w, 500, "ErrInternal", "internal error")
 		return
 	}

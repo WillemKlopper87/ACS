@@ -27,6 +27,8 @@ Invoke-RestMethod -Method Post -Uri http://localhost:8090/tmf-api/eventManagemen
   -ContentType application/json -Body $body
 ```
 
+The hub checks its callback as `POST /bss/v1/webhooks` checks a `target_url`, and answers `400` otherwise: the secret must be at least 32 characters, the callback an `https` URL (plain `http` is accepted only outside the production profile), and its host one the adapter's webhook network policy allows (never loopback, link-local or cloud metadata addresses). `accountId` follows the same identifier rules as `account_id` (at most 255 bytes, no control characters).
+
 Receivers must verify `Webhook-Signature: v1,<hex-hmac>` over `<Webhook-Id>.<Webhook-Timestamp>.<raw-body>`, reject stale timestamps, and deduplicate using `Webhook-Id`. The shared secret is never returned by the list-hub endpoint. Rotate it by creating a replacement hub, validating it, and deleting the old hub.
 
 Device faults are persisted in TMF688 and the corresponding alarm is persisted in TMF642. A fault body includes the protocol, job, fault code, and message:
