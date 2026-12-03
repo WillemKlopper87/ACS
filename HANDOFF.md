@@ -1,7 +1,7 @@
 # TR-069 ACS — Handoff (state as of 2026-08-18)
 
-> **Latest:** the in-progress security fix batch (2026-12-02) is the first
-> section below, "Current work: security fix batch 1".
+> **Latest:** security fix batches 2 (2026-12-03) and 1 (2026-12-02) are the
+> first sections below, "Current work: security fix batch 2" and "... batch 1".
 
 Written for the next agent/engineer picking this project up. It records what
 exists, what was verified today, what is missing, and what the previous
@@ -42,9 +42,65 @@ reviewer would have done differently. Read this before the 90 KB build plan.
 
 ---
 
+## Current work: security fix batch 2 (as of 2026-12-03)
+
+Branch `fix/security-batch-2`, stacked on `fix/security-batch-1` (PR #147): it merges after #147. Not pushed when written. It fixes the 13 medium findings of the 2026-11-27 scan (list in batch 1's Next steps, step 6), plus what a whole-branch review and an automated security review found.
+
+### What changed
+
+- **Operator API.**
+  - Template and policy responses mask secret values (`***REDACTED***`), and saving the mask as a value is refused.
+  - Downloading an upload (config backup) needs `upload.request` and writes an `UploadDownloaded` audit record.
+  - Subscriber lookup hits keep only suburb and city.
+  - The BSS service token's allowlist matches exact path shapes and refuses `webgui`, `cli` and the fleet routes.
+- **BSS adapter.**
+  - TMF688 hubs go through the webhook target and secret checks.
+  - The hub list is filtered by account key in SQL.
+  - TMF688/642 `deviceId`/`serviceId` must be mapped to the caller's account.
+  - Secret order writes are redacted once an order is DISPATCHED or DEAD_LETTERED (migration 0109 scrubs older ones).
+  - The order digest is an HMAC (`v2:`); `v1` digests still compare.
+  - Reconcile skips the parameter read for orders with no writes.
+- **Connection requests.**
+  - The Annex G UDP address must be a literal IP:port and passes the device-network policy at parse and dial time.
+  - Production refuses to start without `ACS_DEVICE_NET_ALLOWED_CIDRS`. `gen-production-env.sh` writes it, and `security-preflight.sh` checks it.
+  - Basic CR auth needs `ACS_CONNECTION_REQUEST_ALLOW_BASIC` (default: off in production, on in the lab).
+- **MQTT.**
+  - 5 MiB packet cap.
+  - 1024 open / 64 pre-CONNECT sockets, at most 8 pre-CONNECT per IPv4 address or IPv6 /64.
+  - 10 s to deliver CONNECT; no connection deadline beyond 10 min idle (also for keepalive 0).
+- **Scripts.**
+  - Backups are 0600 in a 0700 directory, optionally age-encrypted (`ACS_BACKUP_AGE_RECIPIENT`); restore takes `ACS_BACKUP_AGE_IDENTITY`.
+  - New secrets files opt in to per-service DB logins (`ACS_DB_SERVICE_ROLES=1`); existing ones get a warning on every start.
+  - With the lab front door on, `start.sh` binds the API and console to loopback, and Caddy serves only the CPE file-transfer routes (and private-range `/metrics`) on `:8080`.
+
+Local CI on 2026-12-03 (`be06f56`): all 17 stages, plus e2e, gitleaks and image scans, pass. The MQTT follow-up `659a2dd` was rechecked with the Go stage.
+
+### Owner decisions and steps
+
+1. Lab, once when quiet: switch to per-service DB logins: backup, `scripts/db-service-roles.sh && scripts/stop.sh && scripts/start.sh`, check logs for "permission denied". Roll back with `--disable`.
+2. Backups: `age-keygen` off the host, `apt-get install age`, set `ACS_BACKUP_AGE_RECIPIENT` in the cron environment.
+3. After the next lab start:
+   - A real CPE completes a firmware download and a config upload.
+   - `POST http://<lab>:8080/api/v1/auth/login` returns 404.
+   - `/metrics` is private-range only now.
+4. Decide:
+   - `ACS_BSS_REQUIRE_SECRET_HANDLES` in production (off).
+   - Refusing TMF events for devices no longer mapped to the account (now refused).
+   - Basic CR auth for any production CPE.
+   - Setting `ACS_DEVICE_NET_ALLOWED_CIDRS` on the lab (recommended).
+   - Hashing the subscriber-lookup search term in the audit log.
+   - Whether lookup should still match on street address (works as an address oracle for confirmed guesses; every search is audited).
+
+### Not done (each needs its own design)
+
+- TMF641 `service_orders.raw_request` keeps the whole request, including a plain `wifi_password`; idempotency and resume read it.
+- `bss_idempotency_keys.request_hash` is an unkeyed SHA-256 over requests that can carry SIM identifiers.
+- The Compose Postgres `acs` user stays a superuser on the existing lab volume (no service uses it after the switch-over).
+- `scripts/tests/backup-restore-test.sh` and `service-db-logins-test.sh` need Linux (GNU or busybox stat, openssl) and are not in `ci-local.sh`.
+
 ## Current work: security fix batch 1 (as of 2026-12-02)
 
-Last updated 2026-12-02. Repository `WillemKlopper87/ACS`, local branch `fix/security-batch-1` (cut from `main` at `7562190`). Nothing on this branch is pushed.
+Last updated 2026-12-03. Repository `WillemKlopper87/ACS`, branch `fix/security-batch-1` (cut from `main` at `7562190`), pushed as PR #147.
 
 ### 1. The goal
 
