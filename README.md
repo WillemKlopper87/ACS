@@ -185,7 +185,8 @@ a Trivy scan, and gitleaks. Make every job required in branch protection.
   See [Alerting and NMS integration](docs/integration/08-alerting-and-nms.md)
   for the signed contract, NetPod-style setup, retries, and receiver checks.
 - Backups: `scripts/backup.sh` (pg_dump + firmware + uploads, checksummed
-  tarball) and `scripts/restore.sh`. Your RPO is the backup cadence;
+  owner-only tarball, age-encrypted when `ACS_BACKUP_AGE_RECIPIENT` is set)
+  and `scripts/restore.sh`. Your RPO is the backup cadence;
   measure RTO by rehearsing a restore on staging.
 - Migrations: applied automatically at service start under an advisory
   lock; `go run ./cmd/migrate` applies them ahead of a rolling deploy.

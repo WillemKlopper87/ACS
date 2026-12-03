@@ -171,14 +171,35 @@ taken.
   custom-format dump plus the firmware/upload stores in one checksummed
   tarball. For the repository's standard Compose PostgreSQL deployment the
   script uses the running database container's matching `pg_dump`, avoiding
-  host-client/server major-version mismatches. Set `ACS_DB_CLIENT_MODE=host`
+  host-client/server major-version mismatches. Set `ACS_DB_CLIENT_MODE=local`
   for an external database where a compatible host client is managed
   separately. Cron the backup; the cadence *is* your RPO (hourly cron ⇒ ≤1 h
   of lost writes).
   With `ACS_OBJECT_STORE=s3` skip the file stores: use bucket versioning
   and lifecycle rules instead, and back up only the database.
+- **Backups are sensitive.** A backup is the whole database: two-step
+  sign-in secrets, password-reset tokens, device credentials and full
+  subscriber identifiers (IMSI/ICCID). The script always writes it
+  owner-only (umask 077, file `0600`, backup directory `0700`, and it
+  tightens older `acs-backup-*` files it finds there). Encrypt it too:
+  1. On a machine that is **not** the ACS host, `age-keygen -o acs-backup.key`
+     (`apt-get install age`). Keep `acs-backup.key` offline (password
+     manager or offline media); it prints the public key `age1...`.
+  2. On the ACS host, `sudo apt-get install -y age` and set
+     `ACS_BACKUP_AGE_RECIPIENT=age1...` in the backup cron job's
+     environment (several keys may be given, space-separated). The public
+     key is not a secret.
+  3. Backups are then `acs-backup-<stamp>.tar.gz.age`; the private key is
+     never on the host, so a stolen backup or host disk does not expose it.
+  Without `ACS_BACKUP_AGE_RECIPIENT` the script still writes a `0600`
+  `.tar.gz` and prints a `WARNING ... NOT encrypted` line, so an existing
+  cron job keeps working. If the variable is set but `age` is missing the
+  backup fails rather than silently writing plaintext. Copies moved off
+  the host (S3, scp) should be the `.age` file.
 - **Restore**: `ACS_POSTGRES_DSN=... scripts/restore.sh <tarball>` —
-  destructive on the target schema; services started afterwards apply any
+  for a `.age` backup also set `ACS_BACKUP_AGE_IDENTITY=/path/to/acs-backup.key`
+  (copy the key to the host for the restore only, then `shred -u` it).
+  Destructive on the target schema; services started afterwards apply any
   newer migrations automatically (with per-service database logins, run
   `cmd/migrate` first: see that section). The archive records logical firmware and
   upload store names, so a restore can target custom storage roots.
