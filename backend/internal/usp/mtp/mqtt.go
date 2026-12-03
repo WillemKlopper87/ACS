@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"acs/internal/usp"
@@ -66,7 +67,37 @@ type MQTTConfig struct {
 	// leave this nil to retain explicit compatibility behavior; production
 	// wiring supplies the durable principal repository.
 	PrincipalAuthenticator principal.CertificateAuthenticator
+
+	// MaxConnections caps open broker sockets (connected clients plus
+	// sockets still before CONNECT). Sockets over the cap are closed at
+	// accept. Zero means defaultMQTTMaxConnections.
+	MaxConnections int
+	// MaxPendingConnects caps sockets that have not yet completed CONNECT.
+	// mochi reads a packet's body into a buffer of the declared size
+	// before any hook runs, so this bounds pre-auth memory at roughly
+	// MaxPendingConnects * mqttMaxPacketBytes. Zero means
+	// defaultMQTTMaxPendingConnects.
+	MaxPendingConnects int
+	// ConnectTimeout bounds how long an accepted socket (TLS handshake
+	// included) may take to deliver its CONNECT packet. Zero means
+	// defaultMQTTConnectTimeout.
+	ConnectTimeout time.Duration
 }
+
+// Broker resource limits. mochi's own defaults are unlimited packet size
+// and unlimited clients, and it allocates make([]byte, Remaining) for
+// every packet before authentication, so an unauthenticated peer could
+// claim a 256 MiB body per connection.
+const (
+	// mqttMaxPacketBytes is the largest MQTT packet the broker accepts,
+	// the same cap the WebSocket MTP puts on a USP record. mochi rejects
+	// a larger declared remaining length in ReadFixedHeader, before the
+	// body buffer is allocated.
+	mqttMaxPacketBytes            = defaultMaxRecordBytes
+	defaultMQTTMaxConnections     = 1024
+	defaultMQTTMaxPendingConnects = 64
+	defaultMQTTConnectTimeout     = 10 * time.Second
+)
 
 // MQTT is a Transport that serves the USP MQTT MTP binding on an
 // embedded mochi-mqtt broker.
@@ -75,7 +106,7 @@ type MQTT struct {
 	log *slog.Logger
 
 	server   *mqttserver.Server
-	listener *listeners.TCP
+	listener *listeners.Net
 	authHook *allowlistHook
 
 	stopOnce sync.Once
@@ -114,7 +145,20 @@ func NewMQTT(cfg MQTTConfig, log *slog.Logger) (*MQTT, error) {
 		log = slog.Default()
 	}
 
-	server := mqttserver.New(&mqttserver.Options{InlineClient: true})
+	if cfg.MaxConnections <= 0 {
+		cfg.MaxConnections = defaultMQTTMaxConnections
+	}
+	if cfg.MaxPendingConnects <= 0 {
+		cfg.MaxPendingConnects = defaultMQTTMaxPendingConnects
+	}
+	if cfg.ConnectTimeout <= 0 {
+		cfg.ConnectTimeout = defaultMQTTConnectTimeout
+	}
+
+	caps := mqttserver.NewDefaultServerCapabilities()
+	caps.MaximumPacketSize = mqttMaxPacketBytes
+	caps.MaximumClients = int64(cfg.MaxConnections)
+	server := mqttserver.New(&mqttserver.Options{InlineClient: true, Capabilities: caps})
 
 	m := &MQTT{
 		cfg:    cfg,
@@ -139,8 +183,17 @@ func NewMQTT(cfg MQTTConfig, log *slog.Logger) (*MQTT, error) {
 		return nil, fmt.Errorf("mtp: MQTT add security hook: %w", err)
 	}
 
-	ln := listeners.NewTCP(listeners.Config{ID: mqttListenerID, Address: cfg.Addr, TLSConfig: cfg.TLS})
+	raw, err := net.Listen("tcp", cfg.Addr)
+	if err != nil {
+		return nil, fmt.Errorf("mtp: MQTT listen: %w", err)
+	}
+	var netLn net.Listener = newLimitListener(raw, cfg.MaxConnections, cfg.MaxPendingConnects, cfg.ConnectTimeout, log)
+	if cfg.TLS != nil {
+		netLn = tls.NewListener(netLn, cfg.TLS)
+	}
+	ln := listeners.NewNet(mqttListenerID, netLn)
 	if err := server.AddListener(ln); err != nil {
+		_ = netLn.Close()
 		return nil, fmt.Errorf("mtp: MQTT add listener: %w", err)
 	}
 	m.listener = ln
@@ -564,4 +617,82 @@ func (c *mqttConn) publish(protocolVersion byte, replyTopic string, record []byt
 func (c *mqttConn) Close(reason string) error {
 	c.transport.log.Info("mtp: MQTT closing connection", "client", c.client.ID, "endpoint", c.endpoint, "reason", reason)
 	return c.transport.server.DisconnectClient(c.client, packets.CodeDisconnect)
+}
+
+// limitListener wraps the broker's raw TCP listener (beneath TLS, when TLS
+// is on) to bound what an unauthenticated peer can cost: a cap on open
+// sockets, a smaller cap on sockets that have not completed CONNECT, and
+// a deadline for delivering CONNECT. Sockets over either cap are closed
+// at accept rather than queued, so a flood cannot stall Accept.
+//
+// "Completed CONNECT" is observed as the first SetDeadline call on the
+// connection: nothing in this package touches the deadline after accept,
+// and mochi's first call is Client.refreshDeadline in attachClient, right
+// after the CONNECT packet has been read and the OnConnect hooks ran.
+// That call also replaces the CONNECT deadline with the client's
+// keepalive deadline. tls.Conn forwards SetDeadline to the wrapped conn.
+type limitListener struct {
+	net.Listener
+	maxOpen, maxPending int64
+	connectTimeout      time.Duration
+	log                 *slog.Logger
+
+	open, pending atomic.Int64
+}
+
+func newLimitListener(l net.Listener, maxOpen, maxPending int, connectTimeout time.Duration, log *slog.Logger) *limitListener {
+	return &limitListener{Listener: l, maxOpen: int64(maxOpen), maxPending: int64(maxPending), connectTimeout: connectTimeout, log: log}
+}
+
+func (l *limitListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if l.open.Add(1) > l.maxOpen {
+			l.open.Add(-1)
+			l.log.Debug("mtp: MQTT connection refused: connection cap reached", "remote", c.RemoteAddr().String())
+			_ = c.Close()
+			continue
+		}
+		if l.pending.Add(1) > l.maxPending {
+			l.pending.Add(-1)
+			l.open.Add(-1)
+			l.log.Debug("mtp: MQTT connection refused: pre-CONNECT cap reached", "remote", c.RemoteAddr().String())
+			_ = c.Close()
+			continue
+		}
+		_ = c.SetDeadline(time.Now().Add(l.connectTimeout))
+		return &limitConn{Conn: c, l: l}, nil
+	}
+}
+
+type limitConn struct {
+	net.Conn
+	l           *limitListener
+	connectOnce sync.Once
+	closeOnce   sync.Once
+}
+
+func (c *limitConn) connected() {
+	c.connectOnce.Do(func() { c.l.pending.Add(-1) })
+}
+
+func (c *limitConn) SetDeadline(t time.Time) error {
+	c.connected()
+	return c.Conn.SetDeadline(t)
+}
+
+func (c *limitConn) SetReadDeadline(t time.Time) error {
+	c.connected()
+	return c.Conn.SetReadDeadline(t)
+}
+
+func (c *limitConn) Close() error {
+	c.closeOnce.Do(func() {
+		c.connected()
+		c.l.open.Add(-1)
+	})
+	return c.Conn.Close()
 }
