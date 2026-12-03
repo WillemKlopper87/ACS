@@ -20,6 +20,10 @@ export ACS_POSTGRES_PASSWORD="$GENERATED_POSTGRES_PASSWORD"
 export ACS_POSTGRES_DSN="postgres://acs:$GENERATED_POSTGRES_PASSWORD@localhost:5432/acs?sslmode=disable"
 export ACS_DEPLOYMENT_PROFILE="lab"
 export ACS_CWMP_ALLOW_PLAINTEXT="true"
+# scripts/start.sh gives each service its own non-superuser database login
+# (scripts/db-service-roles.sh) on first start. Files written before this
+# line existed are not backfilled: see the runbook to switch them over.
+export ACS_DB_SERVICE_ROLES="1"
 
 # Constrained first-contact identity. New CPEs should use this pair so ACS
 # can graduate them to a unique device-bound CWMP_DIGEST credential.

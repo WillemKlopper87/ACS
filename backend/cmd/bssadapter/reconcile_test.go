@@ -213,3 +213,32 @@ func TestGetReconciliationUnconfirmedJobIsNotCompared(t *testing.T) {
 		t.Fatalf("fields = %+v, want a single unconfirmed field", got.Fields)
 	}
 }
+
+// Orders that carry no parameter writes (REBOOT, FACTORY_RESET,
+// REFRESH_STATUS) give no paths to read back. cmd/api refuses the service
+// token a parameter read without a paths list, so reconciliation must not
+// make that call at all (security review, batch 2).
+func TestGetReconciliationWithoutPathsSkipsTheParameterRead(t *testing.T) {
+	const accountID, deviceID = "acct-1", "11111111-1111-1111-1111-111111111111"
+	ctx, h, db := newOrderTestHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/api/v1/jobs/"):
+			_ = json.NewEncoder(w).Encode(bss.JobStatus{CommandKey: strings.TrimPrefix(r.URL.Path, "/api/v1/jobs/"), Status: "SUCCESS"})
+		case strings.Contains(r.URL.Path, "/parameters") && r.URL.Query().Get("paths") == "":
+			w.WriteHeader(http.StatusForbidden) // what cmd/api answers the service token
+		default:
+			t.Errorf("unexpected ACS request: %s %s", r.Method, r.URL.String())
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	seedOrderDevice(t, ctx, db, accountID, deviceID)
+	insertDispatchedOrder(t, ctx, h.mappings, "ord-reboot", accountID, deviceID, "ck-reboot", nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/bss/v1/devices/"+deviceID+"/reconciliation", nil)
+	req.SetPathValue("device_id", deviceID)
+	rec := httptest.NewRecorder()
+	h.getReconciliation(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
+	}
+}

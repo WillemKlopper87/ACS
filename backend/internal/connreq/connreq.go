@@ -1,7 +1,8 @@
 // Package connreq implements the ACS-to-CPE Connection Request HTTP GET
 // (design doc v3 §5.6 pseudocode / §12, build plan §4 Phase 3): a plain
 // GET to the device's ConnectionRequestURL, retried once with HTTP Digest
-// or Basic credentials if the CPE challenges with 401. A successful 2xx
+// (or, when explicitly allowed, Basic) credentials if the CPE challenges
+// with 401. A successful 2xx
 // here only means the CPE accepted the wake-up request — it does not mean
 // a new CWMP session has opened yet, so the caller still has to wait for
 // a subsequent Inform.
@@ -74,9 +75,21 @@ const (
 	OutcomeXMPPUnavailable    = "XMPP_UNAVAILABLE"
 )
 
+// Options tunes Attempt.
+type Options struct {
+	// AllowBasic lets Attempt answer a Basic challenge when the CPE offers
+	// no Digest challenge it can answer. Basic sends the Connection
+	// Request password in clear over http://, so it is an explicit opt-in
+	// (cmd/api: ACS_CONNECTION_REQUEST_ALLOW_BASIC, off by default in the
+	// production profile). Without it such a CPE's 401 is reported as
+	// OutcomeHTTP401 and no credentials are sent.
+	AllowBasic bool
+}
+
 // Attempt performs the Connection Request GET, retrying once with the
 // strongest supported authentication challenge. Digest is preferred;
-// Basic is accepted as an interoperability fallback for older CPEs.
+// Basic is used only as an interoperability fallback for older CPEs when
+// opts.AllowBasic is set.
 // username may be empty (no credentials configured); in that case a 401
 // is reported as-is rather than retried.
 //
@@ -94,7 +107,7 @@ const (
 // A nil client falls back to a plain one with no policy enforcement —
 // callers that skip this argument are opting out, not getting it for
 // free.
-func Attempt(ctx context.Context, targetURL, username, password string, timeout time.Duration, client *http.Client) string {
+func Attempt(ctx context.Context, targetURL, username, password string, timeout time.Duration, client *http.Client, opts Options) string {
 	if targetURL == "" {
 		return OutcomeUnavailable
 	}
@@ -112,7 +125,7 @@ func Attempt(ctx context.Context, targetURL, username, password string, timeout 
 		return outcome
 	}
 
-	authHeader, ok := buildAuthorization(resp.Header.Values("WWW-Authenticate"), username, password, http.MethodGet, targetURL)
+	authHeader, ok := buildAuthorization(resp.Header.Values("WWW-Authenticate"), username, password, http.MethodGet, targetURL, opts.AllowBasic)
 	if !ok {
 		return OutcomeHTTP401
 	}
@@ -206,14 +219,15 @@ func authSchemeAndRest(challenge string) (scheme, rest string, ok bool) {
 // buildAuthorization chooses the strongest challenge this client can
 // answer. Multiple WWW-Authenticate header fields are common; Digest is
 // preferred over Basic regardless of header order, and among Digest
-// challenges SHA-256 is preferred over MD5.
+// challenges SHA-256 is preferred over MD5. Basic is answered only when
+// allowBasic is set.
 //
 // RFC 7616 §3.7 has the client take the first algorithm it supports from
 // the server's own preference order. We deliberately pick the strongest
 // instead: a CPE that offers both has told us it can verify either, so
 // there is no interop risk in the choice, and MD5 is only still here for
 // devices that offer nothing else.
-func buildAuthorization(challenges []string, username, password, method, targetURL string) (string, bool) {
+func buildAuthorization(challenges []string, username, password, method, targetURL string, allowBasic bool) (string, bool) {
 	for _, family := range []string{"sha-256", "md5"} {
 		for _, challenge := range challenges {
 			scheme, rest, ok := authSchemeAndRest(challenge)
@@ -227,6 +241,9 @@ func buildAuthorization(challenges []string, username, password, method, targetU
 				return header, true
 			}
 		}
+	}
+	if !allowBasic {
+		return "", false
 	}
 	for _, challenge := range challenges {
 		if scheme, _, ok := authSchemeAndRest(challenge); ok && scheme == "basic" {

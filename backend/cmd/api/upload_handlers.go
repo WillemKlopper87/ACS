@@ -252,6 +252,16 @@ func (h *handler) serveUploadedFile(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 
+	// Who took which file off which device; never the content. Without
+	// the record there is no download, as with the subscriber reveal.
+	if err := h.auditor.Record(r.Context(), operatorFromRequest(r), f.DeviceID, "UploadDownloaded", map[string]any{
+		"upload_id": f.ID, "file_type": f.FileType, "sha256": f.SHA256,
+	}); err != nil {
+		h.logger.Error("failed to write audit record", "err", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+
 	w.Header().Set("Content-Type", "application/octet-stream")
 	if f.Filename != nil {
 		w.Header().Set("Content-Disposition", `attachment; filename="`+*f.Filename+`"`)

@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -11,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"acs/internal/config"
 	"acs/internal/connreq"
 	"acs/internal/credentials"
 	"acs/internal/devices"
@@ -59,6 +62,9 @@ type connectionRequestWorker struct {
 	// point (audit H-2/P1.2) — same policy the web-GUI proxy and CLI
 	// bridge already enforce.
 	netPolicy netguard.Policy
+	// allowBasic lets the GET answer a Basic-only 401 challenge, which
+	// sends the CR password in clear over http:// (connReqAllowBasic).
+	allowBasic bool
 	// params (optional) supplies the cached PeriodicInformInterval so the
 	// CGNAT fallback never loosens an already short interval, and the
 	// cached ConnReqJabberID the XMPP path addresses.
@@ -97,7 +103,28 @@ func (w *connectionRequestWorker) attemptGET(ctx context.Context, targetURL, use
 			return http.ErrUseLastResponse
 		},
 	}
-	return connreq.Attempt(ctx, targetURL, username, password, connReqGETTimeout, client)
+	return connreq.Attempt(ctx, targetURL, username, password, connReqGETTimeout, client, connreq.Options{AllowBasic: w.allowBasic})
+}
+
+// connReqAllowBasicEnv opts the Connection Request GET into answering a
+// Basic challenge (password in clear over http://).
+const connReqAllowBasicEnv = "ACS_CONNECTION_REQUEST_ALLOW_BASIC"
+
+// connReqAllowBasic reads connReqAllowBasicEnv. Unset means off in the
+// production profile and on in the lab (the behaviour before the switch
+// existed, which lab CPEs that offer only Basic rely on). Anything other
+// than true/false/1/0 is an error so a typo cannot silently turn it on.
+func connReqAllowBasic(getenv func(string) string, profile string) (bool, error) {
+	switch v := strings.ToLower(strings.TrimSpace(getenv(connReqAllowBasicEnv))); v {
+	case "":
+		return profile != config.ProfileProduction, nil
+	case "true", "1":
+		return true, nil
+	case "false", "0":
+		return false, nil
+	default:
+		return false, fmt.Errorf("%s must be true or false, got %q", connReqAllowBasicEnv, v)
+	}
 }
 
 // credentialFor resolves which username/password to use for this
@@ -260,14 +287,11 @@ func (w *connectionRequestWorker) process(ctx context.Context, job *jobs.Job) {
 // device is reached that way.
 func (w *connectionRequestWorker) attemptAnnexG(ctx context.Context, device *devices.Device, job *jobs.Job, udpAddr, username, password string, wait time.Duration) {
 	attemptedAt := time.Now().UTC()
-	sendCtx, cancel := context.WithTimeout(ctx, connReqGETTimeout)
-	err := connreq.SendUDP(sendCtx, udpAddr, username, password)
-	cancel()
-	if err != nil {
-		w.logger.Warn("annex g udp connection request failed to send", "err", err, "device_id", device.ID, "job_id", job.ID)
-		_ = w.devices.RecordConnectionRequestAttempt(ctx, device.ID, connreq.OutcomeUDPSendFailed, "")
-		_ = w.jobs.MarkFailed(ctx, job.ID, "", connreq.OutcomeUDPSendFailed)
-		w.audit(ctx, device.ID, job, connreq.OutcomeUDPSendFailed)
+	if outcome := w.sendAnnexG(ctx, udpAddr, username, password); outcome != "" {
+		w.logger.Warn("annex g udp connection request not sent", "outcome", outcome, "device_id", device.ID, "job_id", job.ID)
+		_ = w.devices.RecordConnectionRequestAttempt(ctx, device.ID, outcome, "")
+		_ = w.jobs.MarkFailed(ctx, job.ID, "", outcome)
+		w.audit(ctx, device.ID, job, outcome)
 		return
 	}
 	w.logger.Info("annex g udp connection request sent", "device_id", device.ID, "job_id", job.ID, "udp_addr", udpAddr)
@@ -295,6 +319,30 @@ func (w *connectionRequestWorker) attemptAnnexG(ctx context.Context, device *dev
 	w.logger.Warn("annex g connection request timed out waiting for inform", "device_id", device.ID, "job_id", job.ID)
 	w.audit(ctx, device.ID, job, connreq.OutcomeUDPNoInform)
 	w.tightenPeriodicInform(ctx, device)
+}
+
+// sendAnnexG sends the UDP wake-up under the same device-network policy
+// as the HTTP path (attemptGET): UDPConnectionRequestAddress is as CPE-
+// controlled as ConnectionRequestURL, and the datagram carries the CR
+// username and an HMAC keyed by the CR password. connreq.SendUDP accepts
+// only a literal IP:port and checks it before dialling and at dial time.
+// It returns "" when the datagrams were sent, otherwise the outcome:
+// OutcomeBlockedByPolicy for a refused target, OutcomeUDPSendFailed for
+// anything else.
+func (w *connectionRequestWorker) sendAnnexG(ctx context.Context, udpAddr, username, password string) string {
+	sendCtx, cancel := context.WithTimeout(ctx, connReqGETTimeout)
+	defer cancel()
+	err := connreq.SendUDP(sendCtx, udpAddr, username, password, w.netPolicy.CheckIP)
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, connreq.ErrBlockedByPolicy):
+		w.logger.Warn("annex g udp connection request target rejected by network policy", "err", err)
+		return connreq.OutcomeBlockedByPolicy
+	default:
+		w.logger.Warn("annex g udp connection request failed to send", "err", err)
+		return connreq.OutcomeUDPSendFailed
+	}
 }
 
 // tightenPeriodicInform queues a one-time SetParameterValues lowering a

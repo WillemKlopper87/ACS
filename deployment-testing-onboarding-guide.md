@@ -303,8 +303,12 @@ ACS_INSECURE_DEV_MODE (literal "true" disables secret enforcement — isolated
   shared token plus service token on cmd/bssadapter; placeholders like
   change-me and too-short values are refused at startup),
 ACS_DEVICE_NET_ALLOWED_CIDRS (cmd/api — comma-separated device networks the
-  web-GUI proxy and SSH/Telnet bridge may dial; loopback/link-local/metadata
-  are always refused),
+  Connection Request GET, the Annex G UDP Connection Request, the web-GUI
+  proxy and SSH/Telnet bridge may dial; loopback/link-local/metadata are
+  always refused; required, without /0, under ACS_DEPLOYMENT_PROFILE=production),
+ACS_CONNECTION_REQUEST_ALLOW_BASIC (cmd/api — true/false: may the Connection
+  Request GET answer a CPE's Basic challenge; default false in production,
+  true in the lab; Digest is preferred whenever offered),
 ACS_CREDENTIAL_ENCRYPTION_KEY is now also read by cmd/acs (decrypts per-device
   CWMP_DIGEST credentials — set the same value on both processes),
 ACS_UPLOAD_MAX_BYTES (cmd/api — CPE upload receipt ceiling, default 256 MiB),
@@ -341,8 +345,11 @@ ACS_LAB_TLS_EMAIL (start.sh, lab profile — the https names of the console, API
 ACS_INTEGRATION_MODE (naas [default] or standalone — whether the BSS adapter
   and the NaaS parts of the console are in use),
 ACS_CWMP_POSTGRES_DSN, ACS_API_POSTGRES_DSN, ACS_BSS_POSTGRES_DSN,
-ACS_USP_POSTGRES_DSN (optional — a separate database login per service, created
-  by scripts/db-service-roles.sh; without them every service uses ACS_POSTGRES_DSN),
+ACS_USP_POSTGRES_DSN (a separate non-superuser database login per service,
+  created by scripts/db-service-roles.sh; start.sh does that on first start
+  when the secrets file has ACS_DB_SERVICE_ROLES="1", which new files from
+  gen-env.sh do; without them every service uses ACS_POSTGRES_DSN, the
+  superuser, and start.sh warns),
 ACS_METRICS_TOKEN (all services — bearer token for /metrics, at least 32
   characters; required in the production profile; start.sh writes it into the
   Prometheus configuration it renders),

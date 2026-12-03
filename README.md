@@ -127,11 +127,13 @@ reverse proxy in front of the API and console.
 |---|---|---|
 | `ACS_JWT_SIGNING_SECRET` (≥32 B) | api | Operator JWTs, browser tickets, transfer-URL tokens |
 | `ACS_CREDENTIAL_ENCRYPTION_KEY` (≥16 B) | api | Device/CLI/VPN credentials at rest; operators' two-step sign-in secrets |
-| `ACS_CWMP_POSTGRES_DSN`, `ACS_API_POSTGRES_DSN`, `ACS_BSS_POSTGRES_DSN`, `ACS_USP_POSTGRES_DSN` (optional) | acs, api, bssadapter, uspc | A database login per service, each with only the tables that service uses, instead of the shared `ACS_POSTGRES_DSN`. Written by `scripts/db-service-roles.sh`; see "Separate database logins per service" in the runbook. `cmd/acs` then verifies the schema at start instead of migrating it (`ACS_DB_MIGRATIONS=check`). |
+| `ACS_CWMP_POSTGRES_DSN`, `ACS_API_POSTGRES_DSN`, `ACS_BSS_POSTGRES_DSN`, `ACS_USP_POSTGRES_DSN` (optional) | acs, api, bssadapter, uspc | A database login per service, each with only the tables that service uses, instead of the shared `ACS_POSTGRES_DSN`. Written by `scripts/db-service-roles.sh`, which `scripts/start.sh` runs on first start when the secrets file has `ACS_DB_SERVICE_ROLES="1"` (new files from `gen-env.sh` do); see "Separate database logins per service" in the runbook. `cmd/acs` then verifies the schema at start instead of migrating it (`ACS_DB_MIGRATIONS=check`). |
 | `ACS_INTEGRATION_MODE` | api, bssadapter | `naas` (default) or `standalone`. See "Standalone or through the NaaS platform". |
 | `ACS_BSS_REQUIRE_ALLOCATED_DEVICES` (optional) | bssadapter | `true`: an ISP's integration can map or pre-provision only a device the operator has already allocated to that ISP (device import, or the device's customer set in the console). Off by default: an unassigned device joins the first ISP that names its serial. Turn it on before a second ISP is connected. |
 | `ACS_BSS_ALLOWED_CIDRS` (required in production with `naas`) | bssadapter | Source networks the `/bss/v1` and `/tmf-api` routes accept calls from; others get `403 ErrSourceNotAllowed` before authentication. Unset in lab: any source. Behind a proxy, set `ACS_TRUSTED_PROXY_CIDRS` so the real caller is seen. |
 | `ACS_BSS_REQUIRE_CUSTOMER_BOUND_CLIENTS` (required `true` in production) | bssadapter | Accept only OAuth clients bound to one customer: no shared token, no fleet-wide client. |
+| `ACS_DEVICE_NET_ALLOWED_CIDRS` (required in production) | api | Device networks (comma-separated CIDRs, no `/0`) that outbound device connections may reach: the Connection Request GET to `ConnectionRequestURL`, the Annex G UDP Connection Request to `UDPConnectionRequestAddress`, the web-GUI proxy and the SSH/Telnet bridge. Loopback, link-local (cloud metadata), multicast and unspecified addresses are always refused. Unset (lab only): any other address, private networks included. |
+| `ACS_CONNECTION_REQUEST_ALLOW_BASIC` (optional) | api | Whether the Connection Request GET may answer a CPE's `Basic` challenge (password in clear over `http://`). Default: off in the production profile, on in the lab. Digest is always preferred when offered. |
 | `ACS_WEBGUI_ALLOW_SAME_ORIGIN` (optional) | api | `true` turns off the sandbox on device web pages relayed by the web-GUI proxy. Lab only: without the sandbox a device's scripts run on the API's origin (`docs/SECURITY-ASSESSMENT-2026-11-14.md`, F1). |
 | `ACS_METRICS_TOKEN` (≥32 chars; required in production) | acs, api, bssadapter, uspc | With it set, `/metrics` needs `Authorization: Bearer <token>`. `scripts/gen-production-env.sh` generates it and `scripts/start.sh` renders the Prometheus configuration with it. Unset (lab only): `/metrics` is open. |
 | `ACS_PASSWORD_BREACH_CHECK_URL` (optional) | api | A Have I Been Pwned style range endpoint (`https://api.pwnedpasswords.com/range/`, or a copy inside the network). When set, a new operator password is refused if it appears in published breaches. Only the first five characters of the password's SHA-1 digest are sent. If the service cannot be reached the password is accepted on the other rules. |
@@ -144,7 +146,8 @@ reverse proxy in front of the API and console.
 | `ACS_BSS_OAUTH_SIGNING_SECRET` (≥32 B) **or** `ACS_BSS_API_TOKEN` | bssadapter | Inbound BSS caller auth |
 
 Recommended hardening variables: `ACS_DEVICE_NET_ALLOWED_CIDRS` (SSRF
-allowlist for the web-GUI proxy and console bridge),
+allowlist for Connection Requests, the web-GUI proxy and console bridge;
+required in production),
 `ACS_USP_ALLOWED_CIDRS` (network-level allowlist for the USP
 controller's WebSocket/MQTT listeners; identity-level allowlisting is
 unconditional — pre-register a device via the bulk-import API before
@@ -182,7 +185,8 @@ a Trivy scan, and gitleaks. Make every job required in branch protection.
   See [Alerting and NMS integration](docs/integration/08-alerting-and-nms.md)
   for the signed contract, NetPod-style setup, retries, and receiver checks.
 - Backups: `scripts/backup.sh` (pg_dump + firmware + uploads, checksummed
-  tarball) and `scripts/restore.sh`. Your RPO is the backup cadence;
+  owner-only tarball, age-encrypted when `ACS_BACKUP_AGE_RECIPIENT` is set)
+  and `scripts/restore.sh`. Your RPO is the backup cadence;
   measure RTO by rehearsing a restore on staging.
 - Migrations: applied automatically at service start under an advisory
   lock; `go run ./cmd/migrate` applies them ahead of a rolling deploy.

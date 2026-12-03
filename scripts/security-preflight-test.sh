@@ -22,6 +22,7 @@ export ACS_USP_TLS_KEY="$TMP/usp.key"
 export ACS_USP_CLIENT_CA_CERT="$TMP/agent-ca.crt"
 export ACS_USP_ALLOWED_CIDRS="10.42.0.0/16,2001:db8:42::/64"
 export ACS_USP_ALLOW_PLAINTEXT=false
+export ACS_DEVICE_NET_ALLOWED_CIDRS="10.42.0.0/16, 2001:db8:42::/64"
 export ACS_FRONTEND_BASE_URL="https://acs.example.test"
 export ACS_API_PUBLIC_URL="https://acs.example.test"
 export ACS_API_ADDR="127.0.0.1:8080"
@@ -66,6 +67,9 @@ expect_fail() {
 expect_pass "valid production baseline" bash "$PREFLIGHT"
 expect_pass "lab compatibility profile remains usable" env ACS_DEPLOYMENT_PROFILE=lab bash "$PREFLIGHT"
 
+expect_fail "missing device-network allowlist" env ACS_DEVICE_NET_ALLOWED_CIDRS= bash "$PREFLIGHT"
+expect_fail "universal device-network allowlist" env ACS_DEVICE_NET_ALLOWED_CIDRS=0.0.0.0/0 bash "$PREFLIGHT"
+expect_fail "device-network entry without prefix" env ACS_DEVICE_NET_ALLOWED_CIDRS=10.42.0.1 bash "$PREFLIGHT"
 expect_fail "unknown deployment profile" env ACS_DEPLOYMENT_PROFILE=prodution bash "$PREFLIGHT"
 expect_fail "plaintext console public origin" env ACS_FRONTEND_BASE_URL=http://acs.example.test bash "$PREFLIGHT"
 expect_fail "console origin with path" env ACS_FRONTEND_BASE_URL=https://acs.example.test/admin bash "$PREFLIGHT"

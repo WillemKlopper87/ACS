@@ -1,6 +1,8 @@
 package main
 
 import (
+	"acs/internal/accounts"
+	"acs/internal/auth"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -93,8 +95,18 @@ func (h *handler) createTMF688Hub(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "ErrInvalidRequest", "callback, secret, and eventTypes are required")
 		return
 	}
+	if !validIdentifier(strings.TrimSpace(req.AccountID)) {
+		writeError(w, 400, "ErrInvalidRequest", "accountId is too long or has control characters")
+		return
+	}
 	claims, ok := h.tmfPrincipal(w, r, bss.ScopeTMFWrite)
 	if !ok || !h.accountAllowed(w, r, claims, strings.TrimSpace(req.AccountID)) {
+		return
+	}
+	// The hub is a webhook subscription like /bss/v1/webhooks, with the
+	// same save-time checks of its target.
+	if err := h.checkWebhookTarget(r.Context(), req.Callback, req.Secret); err != nil {
+		writeError(w, 400, "ErrInvalidRequest", err.Error())
 		return
 	}
 	var account *string
@@ -104,6 +116,7 @@ func (h *handler) createTMF688Hub(w http.ResponseWriter, r *http.Request) {
 	}
 	sub, err := h.webhooks.CreateSubscription(r.Context(), account, req.Callback, req.Secret, req.EventTypes)
 	if err != nil {
+		h.logger.Error("failed to create TMF688 hub", "err", err)
 		writeError(w, 500, "ErrInternal", "internal error")
 		return
 	}
@@ -115,39 +128,29 @@ func (h *handler) listTMF688Hubs(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	subs, err := h.webhooks.ListSubscriptions(r.Context())
+	var (
+		subs []bss.WebhookSubscription
+		err  error
+	)
+	if claims.GlobalAccess {
+		subs, err = h.webhooks.ListSubscriptions(r.Context())
+	} else {
+		// A scoped client sees the hubs of its own accounts, found by
+		// registry key: account IDs are unique per customer only, so
+		// matching on the ID would show another ISP's hubs.
+		var keys []string
+		keys, err = h.callerAccountKeys(r, claims)
+		if err == nil {
+			subs, err = h.webhooks.ListSubscriptionsForAccountKeys(r.Context(), keys)
+		}
+	}
 	if err != nil {
+		h.logger.Error("failed to list TMF688 hubs", "err", err)
 		writeError(w, 500, "ErrInternal", "internal error")
 		return
 	}
-	allowedAccounts := map[string]struct{}{}
-	for _, id := range claims.AccountIDs {
-		allowedAccounts[id] = struct{}{}
-	}
-	if claims.CustomerID != "" {
-		owned, err := h.mappings.OwnedAccounts(r.Context(), claims.CustomerID)
-		if err != nil {
-			writeError(w, 500, "ErrInternal", "internal error")
-			return
-		}
-		listed := allowedAccounts
-		allowedAccounts = map[string]struct{}{}
-		for id := range owned {
-			if _, ok := listed[id]; ok || len(listed) == 0 {
-				allowedAccounts[id] = struct{}{}
-			}
-		}
-	}
 	out := make([]map[string]any, 0, len(subs))
 	for _, s := range subs {
-		if !claims.GlobalAccess {
-			if s.AccountID == nil {
-				continue
-			}
-			if _, allowed := allowedAccounts[*s.AccountID]; !allowed {
-				continue
-			}
-		}
 		out = append(out, map[string]any{"id": s.ID, "callback": s.TargetURL, "accountId": s.AccountID, "eventTypes": s.EventTypes, "createdAt": s.CreatedAt})
 	}
 	offset, end := tmfPageQuery(r, len(out))
@@ -159,6 +162,42 @@ func (h *handler) listTMF688Hubs(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Total-Count", strconv.Itoa(len(out)))
 	w.Header().Set("X-Result-Count", strconv.Itoa(len(page)))
 	writeJSON(w, 200, selected)
+}
+
+// callerAccountKeys returns the registry keys of the accounts a scoped
+// (not global) client may read. A client bound to a customer has that
+// customer's accounts, narrowed to its account list if it has one. A
+// legacy client that only lists account IDs has the account each ID names
+// unambiguously; an ID several customers use names none of them for it.
+func (h *handler) callerAccountKeys(r *http.Request, claims *auth.Claims) ([]string, error) {
+	var keys []string
+	if claims.CustomerID != "" {
+		owned, err := h.mappings.OwnedAccountKeys(r.Context(), claims.CustomerID)
+		if err != nil {
+			return nil, err
+		}
+		listed := map[string]bool{}
+		for _, id := range claims.AccountIDs {
+			listed[id] = true
+		}
+		for id, key := range owned {
+			if len(listed) == 0 || listed[id] {
+				keys = append(keys, key)
+			}
+		}
+		return keys, nil
+	}
+	for _, id := range claims.AccountIDs {
+		key, err := h.mappings.AccountKey(r.Context(), id)
+		if errors.Is(err, accounts.ErrAmbiguous) || (err == nil && key == accounts.None) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
+	return keys, nil
 }
 
 func (h *handler) getTMF688Event(w http.ResponseWriter, r *http.Request) {
@@ -306,13 +345,33 @@ func (h *handler) patchTMF642Alarm(w http.ResponseWriter, r *http.Request) {
 // be: enough for an unsynchronised sender, too little to stay "newest".
 const maxEventClockSkew = 5 * time.Minute
 
+// eventSubjectAllowed refuses an event or alarm whose deviceId or
+// serviceId is not currently mapped to its account (security review, batch
+// 2): otherwise a client could attach its event to another ISP's device,
+// and into that ISP's alarms and incidents. A device of another customer
+// and one that does not exist get the same answer.
+func (h *handler) eventSubjectAllowed(w http.ResponseWriter, r *http.Request, accountID, deviceID, serviceID string) bool {
+	ok, err := h.mappings.SubjectMappedToAccount(r.Context(), accountID, deviceID, serviceID)
+	if err != nil {
+		h.logger.Error("failed to check TMF event subject", "err", err)
+		writeError(w, 500, "ErrInternal", "internal error")
+		return false
+	}
+	if !ok {
+		writeError(w, 400, "ErrInvalidRequest", "deviceId and serviceId must name a device and service currently mapped to accountId")
+		return false
+	}
+	return true
+}
+
 func (h *handler) createTMF688Event(w http.ResponseWriter, r *http.Request) {
 	var req tmf688EventRequest
 	if json.NewDecoder(r.Body).Decode(&req) != nil || strings.TrimSpace(req.SourceKey) == "" || strings.TrimSpace(req.EventType) == "" {
 		writeError(w, 400, "ErrInvalidRequest", "sourceKey and eventType are required")
 		return
 	}
-	if !h.authorizeTMF(w, r, bss.ScopeTMFWrite, strings.TrimSpace(req.AccountID)) {
+	req.AccountID, req.DeviceID, req.ServiceID = strings.TrimSpace(req.AccountID), strings.TrimSpace(req.DeviceID), strings.TrimSpace(req.ServiceID)
+	if !h.authorizeTMF(w, r, bss.ScopeTMFWrite, req.AccountID) || !h.eventSubjectAllowed(w, r, req.AccountID, req.DeviceID, req.ServiceID) {
 		return
 	}
 	at := time.Now().UTC()
@@ -359,7 +418,8 @@ func (h *handler) createTMF642Alarm(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "ErrInvalidRequest", "sourceKey, alarmType, and perceivedSeverity are required")
 		return
 	}
-	if !h.authorizeTMF(w, r, bss.ScopeTMFWrite, strings.TrimSpace(req.AccountID)) {
+	req.AccountID, req.DeviceID, req.ServiceID = strings.TrimSpace(req.AccountID), strings.TrimSpace(req.DeviceID), strings.TrimSpace(req.ServiceID)
+	if !h.authorizeTMF(w, r, bss.ScopeTMFWrite, req.AccountID) || !h.eventSubjectAllowed(w, r, req.AccountID, req.DeviceID, req.ServiceID) {
 		return
 	}
 	allowed := map[string]bool{"critical": true, "major": true, "minor": true, "warning": true, "indeterminate": true}

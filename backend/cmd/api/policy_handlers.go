@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"acs/internal/parameters"
 	"acs/internal/policy"
 )
 
@@ -23,10 +24,16 @@ type policyResponse struct {
 	CreatedAt     string  `json:"created_at"`
 }
 
+// toPolicyResponse masks a secret parameter's desired value (see
+// toTemplateResponse); the stored policy keeps the real one.
 func toPolicyResponse(p *policy.Policy) policyResponse {
+	desired := p.DesiredValue
+	if desired != "" && parameters.IsSecretParameter(p.ParameterName) {
+		desired = parameters.SecretRedacted
+	}
 	return policyResponse{
 		ID: p.ID, Name: p.Name, ModelFilter: p.ModelFilter,
-		ParameterName: p.ParameterName, DesiredValue: p.DesiredValue,
+		ParameterName: p.ParameterName, DesiredValue: desired,
 		Enabled: p.Enabled, CustomerID: p.CustomerID, CreatedAt: p.CreatedAt.Format(time.RFC3339),
 	}
 }
@@ -75,6 +82,9 @@ func (h *handler) createPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if refuseProtectedWrite(w, req.ParameterName) {
+		return
+	}
+	if refuseMaskedSecret(w, req.ParameterName, req.DesiredValue) {
 		return
 	}
 

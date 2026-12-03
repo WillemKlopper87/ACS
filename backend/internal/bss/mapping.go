@@ -164,6 +164,8 @@ type Repository struct {
 	db *sql.DB
 	// requireAllocated: see RequireAllocatedDevices.
 	requireAllocated bool
+	// digestKey keys order request digests: see WithRequestDigestKey.
+	digestKey []byte
 }
 
 // RequireAllocatedDevices turns on strict device ownership: an account

@@ -113,7 +113,7 @@ func (h *handler) patchService(w http.ResponseWriter, r *http.Request) {
 	digest := ""
 	var asked any
 	if json.Unmarshal(body, &asked) == nil {
-		digest = bss.RequestDigest("tmf640-patch", asked) // key order and spacing do not matter
+		digest = h.mappings.RequestDigest("tmf640-patch", asked) // key order and spacing do not matter
 	}
 
 	// A retry: same key, same service, same change. A key reused for

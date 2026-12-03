@@ -70,6 +70,9 @@ upsert_export ACS_USP_TLS_KEY "$ACS_PRODUCTION_TLS_KEY"
 upsert_export ACS_USP_CLIENT_CA_CERT "$ACS_PRODUCTION_USP_CLIENT_CA_CERT"
 upsert_export ACS_USP_ALLOW_PLAINTEXT "false"
 upsert_export ACS_USP_ALLOWED_CIDRS "$ACS_PRODUCTION_ALLOWED_CIDRS"
+# Connection Requests may only reach the CPE networks (cmd/api refuses to
+# start in production without this). Defaults to the CPE management CIDRs.
+upsert_export ACS_DEVICE_NET_ALLOWED_CIDRS "${ACS_PRODUCTION_DEVICE_NET_ALLOWED_CIDRS:-$ACS_PRODUCTION_ALLOWED_CIDRS}"
 upsert_export ACS_AUTH_ALLOW_BASIC "false"
 upsert_export ACS_CWMP_ALLOW_SHARED_ESTABLISHED "false"
 

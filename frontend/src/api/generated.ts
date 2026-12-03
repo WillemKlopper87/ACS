@@ -5877,7 +5877,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List policies */
+        /** List policies (a secret parameter's desired_value is returned as ***REDACTED***; create refuses that mask as a value) */
         get: {
             parameters: {
                 query?: never;
@@ -6852,7 +6852,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List config templates */
+        /** List config templates (secret parameter values are returned as ***REDACTED***; create refuses that mask as a value) */
         get: {
             parameters: {
                 query?: never;
@@ -8792,7 +8792,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Download a received uploaded file's raw bytes */
+        /** Download a received uploaded file's raw bytes (upload.request permission; each download is audited as UploadDownloaded) */
         get: {
             parameters: {
                 query?: never;

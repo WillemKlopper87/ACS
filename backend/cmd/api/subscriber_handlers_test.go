@@ -73,6 +73,14 @@ func TestIntegration_SubscriberLookup(t *testing.T) {
 	if r := e.call("noc-a", "GET", "/api/v1/devices", nil); strings.Contains(r.body, "Rivonia") {
 		t.Fatalf("device list shows the street: %s", r.body)
 	}
+	// Lookup results likewise: suburb and city, not the site name,
+	// street or postal code, even when the search matched the street.
+	for _, q := range []string{"thandi", "rivonia"} {
+		r := e.call("noc-a", "GET", "/api/v1/lookup?q="+q, nil)
+		if r.code != 200 || !strings.Contains(r.body, devA) || !strings.Contains(r.body, "Sandton") || strings.Contains(r.body, "Rivonia") || strings.Contains(r.body, `"name":"Home"`) {
+			t.Fatalf("lookup %q shows the street: %d %s", q, r.code, r.body)
+		}
+	}
 	revealed := func() int {
 		var n int
 		_ = e.db.QueryRowContext(e.ctx, `SELECT count(*) FROM audit_log WHERE action = 'SubscriberDetailsRevealed'`).Scan(&n)

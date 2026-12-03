@@ -27,6 +27,8 @@ Invoke-RestMethod -Method Post -Uri http://localhost:8090/tmf-api/eventManagemen
   -ContentType application/json -Body $body
 ```
 
+The hub checks its callback as `POST /bss/v1/webhooks` checks a `target_url`, and answers `400` otherwise: the secret must be at least 32 characters, the callback an `https` URL (plain `http` is accepted only outside the production profile), and its host one the adapter's webhook network policy allows (never loopback, link-local or cloud metadata addresses). `accountId` follows the same identifier rules as `account_id` (at most 255 bytes, no control characters).
+
 Receivers must verify `Webhook-Signature: v1,<hex-hmac>` over `<Webhook-Id>.<Webhook-Timestamp>.<raw-body>`, reject stale timestamps, and deduplicate using `Webhook-Id`. The shared secret is never returned by the list-hub endpoint. Rotate it by creating a replacement hub, validating it, and deleting the old hub.
 
 Device faults are persisted in TMF688 and the corresponding alarm is persisted in TMF642. A fault body includes the protocol, job, fault code, and message:
@@ -36,6 +38,8 @@ Device faults are persisted in TMF688 and the corresponding alarm is persisted i
 ```
 
 Use the TMF representation's `accountId`, `deviceId`, `sourceKey`, alarm severity, state, `raisedAt`, and `clearedAt` to create and close an NMS incident. Recovery creates a `DeviceRecovered` TMF688 event and clears the durable TMF642 alarm. Do not use the body alone as a deduplication key.
+
+An integration that posts its own events (`POST /tmf-api/eventManagement/v4/event`) or alarms (`POST /tmf-api/alarmManagement/v4/alarm`) may name a `deviceId` (the ACS device ID) and a `serviceId` (a TMF640 service ID) only when they are currently mapped to its `accountId`, and the service to that device when both are given. Anything else, including an ID that does not exist or is not a UUID, is answered `400 ErrInvalidRequest` with the same message.
 
 ## Alertmanager integration
 

@@ -285,43 +285,78 @@ func browserTicketResource(r *http.Request) string {
 // exact calls internal/bss/acsclient.go makes on behalf of
 // cmd/bssadapter, nothing else (no operator management, no tenancy, no
 // firmware, no console).
+//
+// Each entry is an exact path shape, segment by segment. The previous
+// prefix/suffix tests let PUT /devices/{id}/webgui/proxy/<x>/parameters
+// through (the any-method web-GUI proxy, which then spoke to the device
+// with its stored credentials) and let the "one device" GET reach the
+// fleet-wide /devices/ids and /devices/summary. r.URL.Path is the
+// decoded path, so an encoded slash only adds segments here and cannot
+// make a longer route look like an allowed one.
 func isServiceRoute(r *http.Request) bool {
-	p := r.URL.Path
-	switch {
-	case r.Method == http.MethodPut && strings.HasPrefix(p, "/api/v1/devices/") && strings.HasSuffix(p, "/parameters"):
-		return true
-	case r.Method == http.MethodGet && strings.HasPrefix(p, "/api/v1/devices/") && strings.HasSuffix(p, "/parameters") && strings.Count(p, "/") == 5 &&
-		strings.TrimSpace(r.URL.Query().Get("paths")) != "":
-		// The values of named parameters, for reconciliation and the
-		// TMF640 service view (acsclient.GetParameters). Only with an
-		// explicit list of paths: the adapter does not get to read a
-		// device's whole parameter cache. This case was missing, so both
-		// of those reads were refused with 403 whenever operator
-		// authentication was on.
-		return true
-	case r.Method == http.MethodGet && strings.HasPrefix(p, "/api/v1/devices/") && strings.Count(p, "/") == 4:
-		return true // GET /api/v1/devices/{id}
-	case r.Method == http.MethodGet && strings.HasPrefix(p, "/api/v1/devices/") && strings.HasSuffix(p, "/parameter-names") && strings.Count(p, "/") == 5:
-		// The BSS adapter needs the persisted capability evidence to choose
-		// a valid canonical write path. It remains constrained to one
-		// device's names, rather than gaining general parameter-cache access.
-		return true
-	case r.Method == http.MethodGet && strings.HasPrefix(p, "/api/v1/devices/") && strings.HasSuffix(p, "/wifi/networks") && strings.Count(p, "/") == 6:
-		// MODIFY_WIFI must target every primary SSID (not instance 1); the
-		// resolved view carries names, roles and bands but no secrets.
-		return true
-	case r.Method == http.MethodGet && strings.HasPrefix(p, "/api/v1/jobs/"):
-		return true
-	case r.Method == http.MethodPost && strings.HasPrefix(p, "/api/v1/devices/") && strings.Count(p, "/") == 5 &&
-		(strings.HasSuffix(p, "/reboot") || strings.HasSuffix(p, "/factory-reset")):
-		// The device operations an integration may order (bss-contract
-		// 2.1.0, acsclient.DeviceOperation): one device, one operation.
-		// Whether an integration may order a factory reset at all is the
-		// adapter's switch (ACS_BSS_ALLOW_FACTORY_RESET).
-		return true
-	case r.Method == http.MethodPost && strings.HasPrefix(p, "/api/v1/devices/") && strings.HasSuffix(p, "/parameters/refresh-status") && strings.Count(p, "/") == 6:
-		// REFRESH_STATUS: a read of the device's own status parameters.
-		return true
+	rest, ok := strings.CutPrefix(r.URL.Path, "/api/v1/")
+	if !ok {
+		return false
+	}
+	seg := strings.Split(rest, "/")
+	for _, s := range seg {
+		if s == "" {
+			return false
+		}
+		// Never the console or the web-GUI proxy, whatever else the
+		// path looks like.
+		if s == "webgui" || s == "cli" {
+			return false
+		}
+	}
+	if seg[0] == "jobs" {
+		// GET /api/v1/jobs/{command_key}
+		return r.Method == http.MethodGet && len(seg) == 2
+	}
+	if seg[0] != "devices" || len(seg) < 2 {
+		return false
+	}
+	switch seg[1] {
+	case "ids", "summary", "import", "bulk-actions":
+		// Literal fleet routes, not a device ID.
+		return false
+	}
+	tail := strings.Join(seg[2:], "/")
+	switch r.Method {
+	case http.MethodGet:
+		switch tail {
+		case "":
+			return true // GET /api/v1/devices/{id}
+		case "parameters":
+			// The values of named parameters, for reconciliation and the
+			// TMF640 service view (acsclient.GetParameters). Only with an
+			// explicit list of paths: the adapter does not get to read a
+			// device's whole parameter cache.
+			return strings.TrimSpace(r.URL.Query().Get("paths")) != ""
+		case "parameter-names":
+			// The BSS adapter needs the persisted capability evidence to
+			// choose a valid canonical write path, for one device.
+			return true
+		case "wifi/networks":
+			// MODIFY_WIFI must target every primary SSID (not instance 1);
+			// the resolved view carries names, roles and bands but no
+			// secrets.
+			return true
+		}
+	case http.MethodPut:
+		return tail == "parameters" // acsclient.SetParameters
+	case http.MethodPost:
+		switch tail {
+		case "reboot", "factory-reset":
+			// The device operations an integration may order (bss-contract
+			// 2.1.0, acsclient.DeviceOperation): one device, one operation.
+			// Whether an integration may order a factory reset at all is
+			// the adapter's switch (ACS_BSS_ALLOW_FACTORY_RESET).
+			return true
+		case "parameters/refresh-status":
+			// REFRESH_STATUS: a read of the device's own status parameters.
+			return true
+		}
 	}
 	return false
 }

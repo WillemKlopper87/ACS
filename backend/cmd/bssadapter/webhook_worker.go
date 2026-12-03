@@ -23,6 +23,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -338,6 +339,29 @@ func toWebhookSubscriptionResponse(s *bss.WebhookSubscription) webhookSubscripti
 	}
 }
 
+// checkWebhookTarget is the save-time check of a new webhook subscription,
+// for every route that creates one (/bss/v1/webhooks, the TMF688 hub): a
+// signing secret worth the name, an http(s) URL (https only in production)
+// and a host the network policy allows. Delivery checks the host again
+// (audit H-7); this refuses the subscription up front. The error is meant
+// for the client.
+func (h *handler) checkWebhookTarget(ctx context.Context, targetURL, secret string) error {
+	if err := bss.CheckWebhookSecret(secret); err != nil {
+		return err
+	}
+	u, err := url.Parse(targetURL)
+	if err != nil || u.Hostname() == "" {
+		return errors.New("target_url must be a valid http/https URL")
+	}
+	if err := bss.CheckWebhookScheme(u.Scheme, h.requireHTTPSWebhooks); err != nil {
+		return err
+	}
+	if err := h.netPolicy.CheckHost(ctx, u.Hostname()); err != nil {
+		return fmt.Errorf("target_url host is not allowed: %w", err)
+	}
+	return nil
+}
+
 func (h *handler) createWebhookSubscription(w http.ResponseWriter, r *http.Request) {
 	var req createWebhookSubscriptionRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -355,19 +379,8 @@ func (h *handler) createWebhookSubscription(w http.ResponseWriter, r *http.Reque
 	} else if !h.authorizeBSSAccount(w, r, bss.ScopeTMFWrite, *req.AccountID) {
 		return
 	}
-	if err := bss.CheckWebhookSecret(req.Secret); err != nil {
+	if err := h.checkWebhookTarget(r.Context(), req.TargetURL, req.Secret); err != nil {
 		writeError(w, http.StatusBadRequest, "ErrInvalidRequest", err.Error())
-		return
-	}
-	// audit H-7: validate at save time too, not only at delivery.
-	if u, err := url.Parse(req.TargetURL); err != nil {
-		writeError(w, http.StatusBadRequest, "ErrInvalidRequest", "target_url must be a valid http/https URL")
-		return
-	} else if err := bss.CheckWebhookScheme(u.Scheme, h.requireHTTPSWebhooks); err != nil {
-		writeError(w, http.StatusBadRequest, "ErrInvalidRequest", err.Error())
-		return
-	} else if err := h.netPolicy.CheckHost(r.Context(), u.Hostname()); err != nil {
-		writeError(w, http.StatusBadRequest, "ErrInvalidRequest", "target_url host is not allowed: "+err.Error())
 		return
 	}
 

@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -251,14 +252,15 @@ func main() {
 		firmwareMaxBytes = n
 	}
 
-	// Outbound device-network policy for the web-GUI proxy and console
+	// Outbound device-network policy for the Connection Request worker
+	// (HTTP GET and Annex G UDP), the web-GUI proxy and the console
 	// bridge (audit P0.4). Loopback/link-local/metadata/multicast targets
-	// are always refused; setting ACS_DEVICE_NET_ALLOWED_CIDRS (comma-
-	// separated, e.g. the VPN overlay plus the CPE management subnets)
-	// additionally restricts targets to those networks — recommended for
-	// any production deployment.
+	// are always refused; ACS_DEVICE_NET_ALLOWED_CIDRS (comma-separated,
+	// e.g. the VPN overlay plus the CPE management subnets) additionally
+	// restricts targets to those networks. The production profile refuses
+	// to start without it (config.APIProductionProblems).
 	netPolicy := netguard.Policy{}
-	if v := os.Getenv("ACS_DEVICE_NET_ALLOWED_CIDRS"); v != "" {
+	if v := strings.ReplaceAll(os.Getenv("ACS_DEVICE_NET_ALLOWED_CIDRS"), " ", ""); v != "" {
 		cidrs, err := netguard.ParseCIDRList(v)
 		if err != nil {
 			logger.Error("invalid ACS_DEVICE_NET_ALLOWED_CIDRS", "err", err)
@@ -266,7 +268,7 @@ func main() {
 		}
 		netPolicy.AllowedCIDRs = cidrs
 	} else {
-		logger.Warn("ACS_DEVICE_NET_ALLOWED_CIDRS not set — the web-GUI proxy and console bridge may dial any non-loopback/non-metadata address the ACS host can reach. Set it to your device networks to close this down.")
+		logger.Warn("ACS_DEVICE_NET_ALLOWED_CIDRS not set — Connection Requests, the web-GUI proxy and the console bridge may reach any non-loopback/non-metadata address the ACS host can, private networks included. Set it to your device networks to close this down (required in production).")
 	}
 
 	// Same shape, different population (audit H-7): BSS webhook
@@ -395,6 +397,14 @@ func main() {
 	if connReqUsername == "" {
 		logger.Warn("ACS_CONNECTION_REQUEST_USERNAME/ACS_CONNECTION_REQUEST_PASSWORD not set — Connection Request GETs will be sent unauthenticated, and a 401 challenge cannot be answered (design §5.6/§12).")
 	}
+	connReqBasic, err := connReqAllowBasic(os.Getenv, profile)
+	if err != nil {
+		logger.Error("refusing to start", "err", err)
+		os.Exit(1)
+	}
+	if connReqBasic {
+		logger.Warn(connReqAllowBasicEnv + " in effect — a Connection Request to a CPE that offers only Basic auth sends the password in clear over http://")
+	}
 	worker := &connectionRequestWorker{
 		logger:      logger,
 		jobs:        h.jobs,
@@ -404,6 +414,7 @@ func main() {
 		username:    connReqUsername,
 		password:    connReqPassword,
 		netPolicy:   netPolicy,
+		allowBasic:  connReqBasic,
 		params:      h.params,
 	}
 	if xmppCfg != nil {

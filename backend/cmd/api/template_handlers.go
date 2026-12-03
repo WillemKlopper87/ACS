@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"acs/internal/jobs"
+	"acs/internal/parameters"
 	"acs/internal/templates"
 )
 
@@ -29,9 +30,20 @@ type templateResponse struct {
 	CreatedAt   string                     `json:"created_at"`
 }
 
+// toTemplateResponse masks the value of every secret parameter (a Wi-Fi
+// passphrase, an admin password; parameters.IsSecretParameter), as
+// scheduled jobs' payloads are: the list is readable by every role. The
+// stored template keeps the real value, which is what applying it writes.
 func toTemplateResponse(t *templates.Template) templateResponse {
+	params := make([]templates.ParameterWrite, len(t.Parameters))
+	for i, p := range t.Parameters {
+		if p.Value != "" && parameters.IsSecretParameter(p.Name) {
+			p.Value = parameters.SecretRedacted
+		}
+		params[i] = p
+	}
 	return templateResponse{
-		ID: t.ID, Name: t.Name, Description: t.Description, Parameters: t.Parameters,
+		ID: t.ID, Name: t.Name, Description: t.Description, Parameters: params,
 		ModelFilter: t.ModelFilter, AutoApply: t.AutoApply, CustomerID: t.CustomerID, CreatedAt: t.CreatedAt.Format(time.RFC3339),
 	}
 }
@@ -87,6 +99,11 @@ func (h *handler) createTemplate(w http.ResponseWriter, r *http.Request) {
 	}
 	if refuseProtectedWrite(w, names...) {
 		return
+	}
+	for _, p := range req.Parameters {
+		if refuseMaskedSecret(w, p.Name, p.Value) {
+			return
+		}
 	}
 	if req.AutoApply && (req.ModelFilter == nil || *req.ModelFilter == "") {
 		http.Error(w, "auto_apply requires a non-empty model_filter — applying to every device on first contact is not supported", http.StatusBadRequest)

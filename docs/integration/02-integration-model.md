@@ -310,7 +310,9 @@ when the ACS runs with `ACS_BSS_REQUIRE_CUSTOMER_BOUND_CLIENTS=true`.
 
 ### 8.2 Sealed secret handles (Wi-Fi passphrases)
 
-A passphrase sent as `wifi_password` is stored in the order and the job
+A passphrase sent as `wifi_password` is stored in the clear: in the BSS
+order until the order is dispatched to the ACS (or dead-lettered; an order
+waiting to be retried keeps it, since the retry sends it), and in the job
 until the job finishes. Send a handle instead and the ACS keeps the value
 only sealed, briefly, and only until it writes it to the CPE:
 

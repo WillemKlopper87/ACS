@@ -3,14 +3,19 @@
 # database and file stores: public schema and restored storage roots are
 # replaced with the backup contents.
 #
-# Usage: ACS_POSTGRES_DSN=postgres://... scripts/restore.sh <backup.tar.gz>
+# Usage: ACS_POSTGRES_DSN=postgres://... scripts/restore.sh <backup.tar.gz[.age]>
 # Optional:
 #   ACS_FIRMWARE_STORAGE_ROOT / ACS_UPLOAD_STORAGE_ROOT
 #   ACS_DB_CLIENT_MODE=auto|compose|local (default auto)
+#   ACS_BACKUP_AGE_IDENTITY  path to the age private key file (from
+#                            age-keygen) -- required for a .age backup.
+#                            Copy it to the host only for the restore and
+#                            remove it afterwards.
 set -euo pipefail
+umask 077
 
 : "${ACS_POSTGRES_DSN:?ACS_POSTGRES_DSN is required}"
-FILE="${1:?usage: restore.sh <backup.tar.gz>}"
+FILE="${1:?usage: restore.sh <backup.tar.gz[.age]>}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FW="${ACS_FIRMWARE_STORAGE_ROOT:-$ROOT/backend/firmware-storage}"
 UP="${ACS_UPLOAD_STORAGE_ROOT:-$ROOT/backend/upload-storage}"
@@ -33,9 +38,24 @@ is_default_local_dsn() {
 }
 
 if [ -f "$FILE.sha256" ]; then
-  (cd "$(dirname "$FILE")" && sha256sum -c "$(basename "$FILE").sha256")
+  # Compare the hash only: sidecars from older backup.sh versions record
+  # the path as it was given to backup.sh, not the bare file name.
+  want="$(awk '{print $1; exit}' "$FILE.sha256")"
+  got="$(sha256sum "$FILE" | awk '{print $1}')"
+  [ "$want" = "$got" ] || { echo "checksum mismatch for $FILE" >&2; exit 1; }
+  echo "$FILE: checksum OK"
 fi
-tar -C "$WORK" -xzf "$FILE"
+case "$FILE" in
+  *.age)
+    : "${ACS_BACKUP_AGE_IDENTITY:?$FILE is age-encrypted: set ACS_BACKUP_AGE_IDENTITY to the age private key file}"
+    command -v age >/dev/null 2>&1 || { echo "age not installed (apt-get install age)" >&2; exit 1; }
+    # Decrypt into the private (0700) work dir only; removed on exit.
+    age -d -i "$ACS_BACKUP_AGE_IDENTITY" "$FILE" | tar -C "$WORK" -xzf -
+    ;;
+  *)
+    tar -C "$WORK" -xzf "$FILE"
+    ;;
+esac
 [ -s "$WORK/acs.pgdump" ] || { echo "backup does not contain acs.pgdump" >&2; exit 1; }
 
 echo "restoring database (drops the current public schema)"
@@ -61,7 +81,9 @@ restore_store() {
     echo "restoring $archive_name into $target"
     rm -rf "$target"
     mkdir -p "$target"
-    tar -C "$target" -xf "$WORK/$archive_name.tar"
+    # The script's umask 077 protects the database dump and temp files;
+    # the stores get back the modes they were archived with.
+    ( umask 022; tar -C "$target" -xf "$WORK/$archive_name.tar" )
   fi
 }
 restore_store firmware-storage "$FW"

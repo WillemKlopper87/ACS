@@ -295,7 +295,9 @@ func (h *handler) registerRoutes(metrics *observability.Metrics, db *sql.DB) *ht
 	mux.HandleFunc("GET /api/v1/firmware/images/{id}/file", h.serveFirmwareFile) // CPE traffic, not an operator — see isPublicRoute, uninstrumented to avoid a per-device-download label blowup
 	routePerm("POST", "/api/v1/devices/{id}/uploads", operators.PermUploadRequest, h.createDeviceUpload)
 	route("GET", "/api/v1/devices/{id}/uploads", ro, h.listDeviceUploads)
-	route("GET", "/api/v1/uploads/{id}/file", ro, h.serveUploadedFile)
+	// A config backup can carry the device's credentials: downloading one
+	// needs the same permission as requesting one, and is audited.
+	routePerm("GET", "/api/v1/uploads/{id}/file", operators.PermUploadRequest, h.serveUploadedFile)
 	mux.HandleFunc("PUT /api/v1/uploads/{id}/receive", metrics.InstrumentHTTP("PUT /api/v1/uploads/{id}/receive", h.receiveUpload)) // CPE traffic — see isPublicRoute
 
 	// On-demand session capture (design docs/superpowers/specs/2026-09-14-session-capture-design.md

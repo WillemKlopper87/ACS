@@ -974,8 +974,14 @@ export function DeviceDetail({ id, section, onClose }: { id: string; section: De
                         <StatusBadge value={u.status} />
                         <button
                           className="btn sm"
-                          disabled={u.status !== "RECEIVED"}
-                          title={u.status === "RECEIVED" ? "Download this file" : "The CPE has not pushed this file yet"}
+                          disabled={u.status !== "RECEIVED" || !writable}
+                          title={
+                            !writable
+                              ? "Downloading a device's file needs the upload permission"
+                              : u.status === "RECEIVED"
+                                ? "Download this file"
+                                : "The CPE has not pushed this file yet"
+                          }
                           onClick={() => handleDownloadUpload(u)}
                         >
                           Download

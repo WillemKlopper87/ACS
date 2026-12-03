@@ -9,6 +9,8 @@
 #   ACS_LAB_API_HOST       operator API     -> 127.0.0.1:8080
 #   ACS_LAB_BSS_HOST       BSS adapter      -> 127.0.0.1:8090
 #   ACS_LAB_TLS_EMAIL      Let's Encrypt contact for expiry notices
+#   ACS_LAB_CPE_BIND       the host's non-loopback IPv4 addresses, for the
+#                          CPE file-transfer listener on :8080 (below)
 #
 # Caddy trusts no upstream proxy here: it overwrites X-Forwarded-For with the
 # address that connected to it, so the services (ACS_TRUSTED_PROXY_CIDRS=
@@ -42,4 +44,54 @@
 {$ACS_LAB_BSS_HOST} {
 	import secure
 	reverse_proxy 127.0.0.1:8090
+}
+
+# CPE file transfer on the API port. With this front door on, start.sh binds
+# the operator API to 127.0.0.1:8080 only, so sign-in, password reset and
+# every operator endpoint are reachable from outside over https alone. CPEs
+# still fetch firmware from and send files to ACS_FIRMWARE_BASE_URL /
+# ACS_UPLOAD_BASE_URL, usually http://<public-ip>:8080, and older firmware
+# may not trust Let's Encrypt. This plain-HTTP listener on the host's own
+# addresses (not loopback, where the API is) forwards exactly the routes
+# CPEs use and answers 404 to everything else. Prometheus (a container,
+# reaching the host through the Docker bridge) may still read /metrics.
+http://:8080 {
+	bind {$ACS_LAB_CPE_BIND}
+	header -Server
+
+	@firmware {
+		method GET HEAD
+		path_regexp ^/api/v1/firmware/images/[^/]+/file$
+	}
+	@upload {
+		method PUT
+		path_regexp ^/api/v1/uploads/[^/]+/receive$
+	}
+	@bulkdata {
+		method POST
+		path_regexp ^/api/v1/bulk-data/[^/]+/receive$
+	}
+	@metrics {
+		method GET
+		path /metrics
+		remote_ip private_ranges
+	}
+
+	handle @firmware {
+		reverse_proxy 127.0.0.1:8080 {
+			flush_interval -1
+		}
+	}
+	handle @upload {
+		reverse_proxy 127.0.0.1:8080
+	}
+	handle @bulkdata {
+		reverse_proxy 127.0.0.1:8080
+	}
+	handle @metrics {
+		reverse_proxy 127.0.0.1:8080
+	}
+	handle {
+		respond 404
+	}
 }

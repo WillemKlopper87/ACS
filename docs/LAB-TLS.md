@@ -69,6 +69,18 @@ export ACS_BSS_SECRETS_BEHIND_TLS_PROXY="true"
 - With all four `ACS_LAB_*` set, `start.sh` also starts the Caddy container
   (compose profile `tls`, `infra/ingress/Caddyfile.lab`). With only the first
   two it just uses the https names in the console and CORS.
+- With all four set, `start.sh` also binds the operator API to
+  `127.0.0.1:8080` and the console to `127.0.0.1:5173`, whatever
+  `ACS_API_ADDR` / `ACS_FRONTEND_BIND` the secrets file says (older files
+  persist `ACS_API_ADDR=":8080"`; nothing to edit). Sign-in, password reset
+  and every operator endpoint are then reachable from outside over https
+  only. CPEs keep their `http://<ip>:8080` file-transfer URLs: Caddy listens
+  on `:8080` on the host's own IPv4 addresses (`hostname -I`, loopback
+  excluded; override with `ACS_LAB_CPE_BIND="<private-ip> ..."`) and forwards
+  only `GET /api/v1/firmware/images/<id>/file`,
+  `PUT /api/v1/uploads/<id>/receive` and `POST /api/v1/bulk-data/<id>/receive`
+  to the API, plus `/metrics` from private addresses (Prometheus, through the
+  Docker bridge). Everything else on `http://<ip>:8080` answers 404.
 - `ACS_TRUSTED_PROXY_CIDRS` lets the API and the BSS adapter read the real
   client address from `X-Forwarded-For`, but only from a connection that comes
   from these ranges (Caddy on the same host). Without it every user looks like
@@ -90,6 +102,16 @@ curl -s -o /dev/null -w '%{http_code}\n' https://lab-bss.example.com/readyz   # 
 curl -sI http://lab-bss.example.com/ | head -1                                # a redirect to https
 ```
 
+Check the plain-HTTP API is gone and CPE transfers are not:
+
+```sh
+curl -s -o /dev/null -w '%{http_code}
+' -X POST http://<public-ip>:8080/api/v1/auth/login   # 404 (Caddy)
+ss -ltnp | grep ':8080 '   # api on 127.0.0.1:8080, caddy on the private address(es)
+```
+
+and have a real CPE complete a firmware download and a config upload.
+
 Sign in at the console. Create a BSS client and `POST
 https://lab-bss.example.com/bss/v1/secrets` with a throwaway value: it should
 return 201, not `ErrTLSRequired`. Fail a sign-in five times from your own
@@ -100,14 +122,14 @@ connection: you are throttled, and a sign-in from another connection is not.
 1. `8090` (BSS adapter) and `5173` (console) from the internet. No CPE uses
    them, and with the secrets flag on, an open 8090 would accept a passphrase in
    clear. Also `3000` and `9090` if they were public.
-2. `8080` (API) **last, and only after** CPE transfers are off it. CPEs fetch
-   firmware from `<ACS_FIRMWARE_BASE_URL>/api/v1/firmware/images/<id>/file` and
-   upload config backups and logs to `<ACS_UPLOAD_BASE_URL>/api/v1/bulk-data/…`;
-   both are on the API port. Set both variables to `https://lab-api.example.com`,
-   restart, and confirm a real CPE completes a download and an upload over
-   https. Older CPE firmware may not trust the Let's Encrypt root; if one
-   does not, keep 8080 open for it (restrict the source addresses if you
-   can) and keep operators on https.
+2. `8080`: since the front door now serves only the CPE file-transfer
+   routes there (above), it can stay open for CPEs. CPEs fetch firmware from
+   `<ACS_FIRMWARE_BASE_URL>/api/v1/firmware/images/<id>/file` and upload
+   config backups and logs to `<ACS_UPLOAD_BASE_URL>/api/v1/uploads/…` and
+   `/api/v1/bulk-data/…`. To move them to https as well, set both variables
+   to `https://lab-api.example.com`, restart, and confirm a real CPE completes
+   a download and an upload; then close 8080. Older CPE firmware may not
+   trust the Let's Encrypt root; if one does not, keep 8080 open for it.
 
 Keep open throughout: the CPE ports (`7547/tcp` CWMP, `3478/udp` STUN,
 `9877/tcp` USP WebSocket, `1883/tcp` USP MQTT, `5222/tcp` XMPP if enabled) and
@@ -115,8 +137,9 @@ SSH from your own address.
 
 ## Roll back
 
-Remove the `ACS_LAB_*` lines and restart, and stop the proxy
-(`cd infra && docker compose --profile tls stop caddy`). The IP and port
+Remove the `ACS_LAB_*` lines and restart. `start.sh` stops the Caddy it
+started (it holds `:8080` on the host's addresses, which the API then needs
+again) and binds the API and console as the secrets file says. The IP and port
 addresses work again as long as their security-group rules are still there.
 
 ## Not covered

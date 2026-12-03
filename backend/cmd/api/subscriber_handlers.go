@@ -18,7 +18,9 @@ import (
 // lookupSubscribers is GET /api/v1/lookup?q=&vip=1&limit=. Results are
 // limited to the caller's customers. Every lookup is audited (who
 // searched for what, what it matched on, how many results), never the
-// results themselves: even a serial search returns names and addresses.
+// results themselves: even a serial search returns names and areas. Hits
+// carry the suburb and city only (withoutAddress); the street address
+// stays behind the audited /subscriber/reveal.
 func (h *handler) lookupSubscribers(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	vipOnly := r.URL.Query().Get("vip") == "1" || r.URL.Query().Get("vip") == "true"
@@ -44,6 +46,11 @@ func (h *handler) lookupSubscribers(w http.ResponseWriter, r *http.Request) {
 	}
 	if hits == nil {
 		hits = []subscribers.Hit{}
+	}
+	// The area, not the home: the street address comes only from the
+	// audited reveal, as on device reads (attachSubscribers).
+	for i := range hits {
+		hits[i].Site = withoutAddress(hits[i].Site)
 	}
 	if err := h.auditor.Record(r.Context(), operatorFromRequest(r), "", "SubscriberLookup", map[string]any{
 		"query": q, "vip_only": vipOnly, "results": len(hits), "personal_match": subscribers.PersonalMatch(hits),

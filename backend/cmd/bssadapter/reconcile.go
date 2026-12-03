@@ -63,12 +63,18 @@ func (h *handler) getReconciliation(w http.ResponseWriter, r *http.Request) {
 		confirmed[commandKey] = status.Status == "SUCCESS"
 	}
 
-	paths := bss.ReconciliationPaths(orders)
-	current, err := h.acs.GetParameters(r.Context(), deviceID, paths)
-	if err != nil {
-		h.logger.Error("failed to read device parameters for reconciliation", "err", err, "device_id", deviceID)
-		writeError(w, http.StatusBadGateway, "ErrACSUnreachable", "the underlying ACS engine is unreachable")
-		return
+	// Orders without parameter writes (REBOOT, FACTORY_RESET,
+	// REFRESH_STATUS) give no paths; cmd/api refuses the service token a
+	// read without a paths list, so there is nothing to ask for.
+	current := map[string]bss.CachedParameter{}
+	if paths := bss.ReconciliationPaths(orders); len(paths) > 0 {
+		var err error
+		current, err = h.acs.GetParameters(r.Context(), deviceID, paths)
+		if err != nil {
+			h.logger.Error("failed to read device parameters for reconciliation", "err", err, "device_id", deviceID)
+			writeError(w, http.StatusBadGateway, "ErrACSUnreachable", "the underlying ACS engine is unreachable")
+			return
+		}
 	}
 
 	writeJSON(w, http.StatusOK, bss.ComputeReconciliation(deviceID, orders, confirmed, current, time.Now().UTC()))

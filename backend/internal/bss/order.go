@@ -2,6 +2,7 @@ package bss
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"acs/internal/accounts"
+	"acs/internal/store"
 )
 
 // Order status values (design S3). PENDING_DISPATCH is written before
@@ -218,7 +220,7 @@ func (r *Repository) InsertPending(ctx context.Context, externalOrderID, account
 		  FROM bss_accounts a WHERE a.id = $7::uuid
 		RETURNING id::text
 	`, externalOrderID, accountID, action, deviceID, paramsJSON, OrderStatusPendingDispatch, accountKey,
-		nullIfEmpty(requestDigest)).Scan(&id)
+		nullIfEmpty(storedDigest(requestDigest))).Scan(&id)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return "", ErrOrderAlreadyExists
@@ -228,11 +230,38 @@ func (r *Repository) InsertPending(ctx context.Context, externalOrderID, account
 	return id, nil
 }
 
-// requestDigestVersion marks a digest of the request as the caller sent
-// it. Orders recorded before such digests existed carry none, or (for a
-// short while) an unmarked digest of the translated device writes, which
-// is not comparable with a request: those are never compared.
+// requestDigestVersion marks the first digest of the request as the
+// caller sent it: an unkeyed SHA-256. Orders recorded before such digests
+// existed carry none, or (for a short while) an unmarked digest of the
+// translated device writes, which is not comparable with a request: those
+// are never compared.
 const requestDigestVersion = "v1:"
+
+// keyedDigestVersion marks a digest keyed with the server's digest key
+// (WithRequestDigestKey): "v2:<key id>:<HMAC-SHA256>". A request can carry
+// a Wi-Fi passphrase, and an unkeyed hash of it can be guessed offline from
+// a copy of the database; a keyed one cannot without the key.
+const keyedDigestVersion = "v2:"
+
+// digestSeparator joins the keyed digest and the v1 digest of one request
+// inside the value RequestDigest returns. Only the keyed part is stored;
+// the v1 part is there to compare with orders stored before v2.
+const digestSeparator = "|"
+
+// WithRequestDigestKey returns a copy of the repository whose order request
+// digests are keyed with key (security review, batch 2). key is a server
+// secret; the digest key is derived from it, so the same secret can serve
+// other purposes too. With no key, digests stay the unkeyed v1 (labs).
+func (r *Repository) WithRequestDigestKey(key []byte) *Repository {
+	c := *r
+	c.digestKey = nil
+	if len(key) > 0 {
+		m := hmac.New(sha256.New, key)
+		m.Write([]byte("acs bss order request digest"))
+		c.digestKey = m.Sum(nil)
+	}
+	return &c
+}
 
 // RequestDigest is the fingerprint of an order request: what was asked
 // for, in the caller's own terms. Two requests with the same fingerprint
@@ -243,10 +272,43 @@ const requestDigestVersion = "v1:"
 // translated into: translation reads the device, so the same request can
 // translate differently an hour later, and an identical retry must never
 // look like a changed order.
-func RequestDigest(fields ...any) string {
+//
+// The value is opaque to callers: hand it to InsertPending and
+// SameRequest. It is keyed when the repository has a digest key, and then
+// also carries the v1 form so that orders stored before keying still
+// recognise their retries; InsertPending stores only the keyed form.
+func (r *Repository) RequestDigest(fields ...any) string {
+	legacy := legacyRequestDigest(fields...)
+	if len(r.digestKey) == 0 {
+		return legacy
+	}
+	canonical, _ := json.Marshal(fields) // map keys are sorted by encoding/json
+	m := hmac.New(sha256.New, r.digestKey)
+	m.Write(canonical)
+	return keyedDigestVersion + r.digestKeyID() + ":" + hex.EncodeToString(m.Sum(nil)) + digestSeparator + legacy
+}
+
+// digestKeyID names the digest key in a stored digest, so a digest made
+// under another key (the server secret was rotated) is recognised as not
+// comparable rather than as a different request.
+func (r *Repository) digestKeyID() string {
+	m := hmac.New(sha256.New, r.digestKey)
+	m.Write([]byte("key id"))
+	return hex.EncodeToString(m.Sum(nil))[:8]
+}
+
+// legacyRequestDigest is the v1 digest: an unkeyed SHA-256 of the request.
+func legacyRequestDigest(fields ...any) string {
 	canonical, _ := json.Marshal(fields) // map keys are sorted by encoding/json
 	sum := sha256.Sum256(canonical)
 	return requestDigestVersion + hex.EncodeToString(sum[:])
+}
+
+// storedDigest is the part of a RequestDigest value that is kept with an
+// order: the keyed digest when there is one.
+func storedDigest(digest string) string {
+	stored, _, _ := strings.Cut(digest, digestSeparator)
+	return stored
 }
 
 // ErrOrderRequestChanged: an order ID was sent again with a different
@@ -255,8 +317,9 @@ var ErrOrderRequestChanged = errors.New("this order ID was already used for a di
 
 // SameRequest reports whether a repeated order ID carries the request the
 // order was first accepted with. An order with no comparable digest on
-// record, or a caller that supplies none, is taken as the same request:
-// the behaviour from before digests were recorded.
+// record (none, an unmarked one, or a keyed one under a key this server no
+// longer has), or a caller that supplies none, is taken as the same
+// request: the behaviour from before digests were recorded.
 func (r *Repository) SameRequest(ctx context.Context, orderID, requestDigest string) error {
 	if requestDigest == "" {
 		return nil
@@ -265,21 +328,58 @@ func (r *Repository) SameRequest(ctx context.Context, orderID, requestDigest str
 	if err := r.db.QueryRowContext(ctx, `SELECT request_hash FROM bss_orders WHERE id = $1::uuid`, orderID).Scan(&stored); err != nil {
 		return fmt.Errorf("read order request digest: %w", err)
 	}
-	if !strings.HasPrefix(stored.String, requestDigestVersion) || stored.String == requestDigest {
+	keyed, legacy, hasLegacy := strings.Cut(requestDigest, digestSeparator)
+	if !hasLegacy {
+		legacy, keyed = keyed, ""
+	}
+	var presented string
+	switch {
+	case strings.HasPrefix(stored.String, keyedDigestVersion):
+		if keyed == "" || !strings.HasPrefix(stored.String, keyedDigestVersion+r.digestKeyID()+":") {
+			return nil // made under a key this server does not have
+		}
+		presented = keyed
+	case strings.HasPrefix(stored.String, requestDigestVersion):
+		presented = legacy
+	default:
+		return nil
+	}
+	if hmac.Equal([]byte(stored.String), []byte(presented)) {
 		return nil
 	}
 	return ErrOrderRequestChanged
+}
+
+// redactedParameters is an SQL expression for bss_orders.parameters with
+// the value of every secret write (a path containing one of the markers
+// in the text[] argument markersArg, as isSecretPath decides) replaced by
+// the placeholderArg text. An order keeps its secrets only while it may
+// still be sent: the terminal transitions (dispatched, dead-lettered) use
+// this. Migration 0109 applies the same rule to orders that ended before.
+func redactedParameters(markersArg, placeholderArg string) string {
+	return `(CASE WHEN jsonb_typeof(parameters) = 'array' THEN (
+		SELECT COALESCE(jsonb_agg(CASE
+			WHEN COALESCE(w->>'value', '') <> ''
+			 AND EXISTS (SELECT 1 FROM unnest(` + markersArg + `::text[]) AS m(marker) WHERE strpos(lower(COALESCE(w->>'name', '')), m.marker) > 0)
+			THEN jsonb_set(w, '{value}', to_jsonb(` + placeholderArg + `::text))
+			ELSE w END ORDER BY n), '[]'::jsonb)
+		FROM jsonb_array_elements(parameters) WITH ORDINALITY AS e(w, n))
+	ELSE parameters END)`
 }
 
 // MarkDispatched records that dispatch succeeded: status DISPATCHED, the
 // real command_key recorded. Guarded on status = PENDING_DISPATCH (final
 // review finding 5) so a DEAD_LETTERED row can never be silently
 // resurrected by a stray or racing dispatch outcome.
+//
+// The order's secret values (a plain wifi_password's passphrase) are
+// dropped at the same time: only a PENDING_DISPATCH order is ever sent
+// again from its stored writes.
 func (r *Repository) MarkDispatched(ctx context.Context, orderID, commandKey string) error {
 	_, err := r.db.ExecContext(ctx, `
-		UPDATE bss_orders SET status = $2, command_key = $3, last_attempt_at = now()
+		UPDATE bss_orders SET status = $2, command_key = $3, last_attempt_at = now(), parameters = `+redactedParameters("$5", "$6")+`
 		WHERE id = $1::uuid AND status = $4
-	`, orderID, OrderStatusDispatched, commandKey, OrderStatusPendingDispatch)
+	`, orderID, OrderStatusDispatched, commandKey, OrderStatusPendingDispatch, store.StringArray(secretLeafMarkers), SecretValueRedacted)
 	if err != nil {
 		return fmt.Errorf("mark order dispatched: %w", err)
 	}
@@ -297,9 +397,10 @@ func (r *Repository) MarkDispatchFailed(ctx context.Context, orderID, errMsg str
 	_, err := r.db.ExecContext(ctx, `
 		UPDATE bss_orders
 		SET attempts = attempts + 1, last_attempt_at = now(), last_error = $2,
-		    status = CASE WHEN attempts + 1 >= $3 THEN $4 ELSE status END
+		    status = CASE WHEN attempts + 1 >= $3 THEN $4 ELSE status END,
+		    parameters = CASE WHEN attempts + 1 >= $3 THEN `+redactedParameters("$6", "$7")+` ELSE parameters END
 		WHERE id = $1::uuid AND status = $5
-	`, orderID, errMsg, maxDispatchAttempts, OrderStatusDeadLettered, OrderStatusPendingDispatch)
+	`, orderID, errMsg, maxDispatchAttempts, OrderStatusDeadLettered, OrderStatusPendingDispatch, store.StringArray(secretLeafMarkers), SecretValueRedacted)
 	if err != nil {
 		return fmt.Errorf("mark order dispatch failed: %w", err)
 	}
@@ -358,9 +459,10 @@ func (r *Repository) DeviceStillAssigned(ctx context.Context, orderID string) (b
 func (r *Repository) MarkDeadLettered(ctx context.Context, orderID, errMsg string) error {
 	_, err := r.db.ExecContext(ctx, `
 		UPDATE bss_orders
-		SET attempts = attempts + 1, last_attempt_at = now(), last_error = $2, status = $3
+		SET attempts = attempts + 1, last_attempt_at = now(), last_error = $2, status = $3,
+		    parameters = `+redactedParameters("$5", "$6")+`
 		WHERE id = $1::uuid AND status = $4
-	`, orderID, errMsg, OrderStatusDeadLettered, OrderStatusPendingDispatch)
+	`, orderID, errMsg, OrderStatusDeadLettered, OrderStatusPendingDispatch, store.StringArray(secretLeafMarkers), SecretValueRedacted)
 	if err != nil {
 		return fmt.Errorf("mark order dead-lettered: %w", err)
 	}

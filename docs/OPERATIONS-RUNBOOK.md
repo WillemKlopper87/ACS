@@ -171,14 +171,35 @@ taken.
   custom-format dump plus the firmware/upload stores in one checksummed
   tarball. For the repository's standard Compose PostgreSQL deployment the
   script uses the running database container's matching `pg_dump`, avoiding
-  host-client/server major-version mismatches. Set `ACS_DB_CLIENT_MODE=host`
+  host-client/server major-version mismatches. Set `ACS_DB_CLIENT_MODE=local`
   for an external database where a compatible host client is managed
   separately. Cron the backup; the cadence *is* your RPO (hourly cron ⇒ ≤1 h
   of lost writes).
   With `ACS_OBJECT_STORE=s3` skip the file stores: use bucket versioning
   and lifecycle rules instead, and back up only the database.
+- **Backups are sensitive.** A backup is the whole database: two-step
+  sign-in secrets, password-reset tokens, device credentials and full
+  subscriber identifiers (IMSI/ICCID). The script always writes it
+  owner-only (umask 077, file `0600`, backup directory `0700`, and it
+  tightens older `acs-backup-*` files it finds there). Encrypt it too:
+  1. On a machine that is **not** the ACS host, `age-keygen -o acs-backup.key`
+     (`apt-get install age`). Keep `acs-backup.key` offline (password
+     manager or offline media); it prints the public key `age1...`.
+  2. On the ACS host, `sudo apt-get install -y age` and set
+     `ACS_BACKUP_AGE_RECIPIENT=age1...` in the backup cron job's
+     environment (several keys may be given, space-separated). The public
+     key is not a secret.
+  3. Backups are then `acs-backup-<stamp>.tar.gz.age`; the private key is
+     never on the host, so a stolen backup or host disk does not expose it.
+  Without `ACS_BACKUP_AGE_RECIPIENT` the script still writes a `0600`
+  `.tar.gz` and prints a `WARNING ... NOT encrypted` line, so an existing
+  cron job keeps working. If the variable is set but `age` is missing the
+  backup fails rather than silently writing plaintext. Copies moved off
+  the host (S3, scp) should be the `.age` file.
 - **Restore**: `ACS_POSTGRES_DSN=... scripts/restore.sh <tarball>` —
-  destructive on the target schema; services started afterwards apply any
+  for a `.age` backup also set `ACS_BACKUP_AGE_IDENTITY=/path/to/acs-backup.key`
+  (copy the key to the host for the restore only, then `shred -u` it).
+  Destructive on the target schema; services started afterwards apply any
   newer migrations automatically (with per-service database logins, run
   `cmd/migrate` first: see that section). The archive records logical firmware and
   upload store names, so a restore can target custom storage roots.
@@ -356,9 +377,10 @@ an account of the same ID (`docs/TENANT-SCOPED-IDS-DESIGN.md`).
 
 ## Separate database logins per service
 
-By default every service connects as `acs`, the role that owns the schema.
-`scripts/db-service-roles.sh` gives each service a login of its own with
-only the table privileges its code uses:
+`acs` owns the schema and, in the Compose Postgres, is a superuser: a
+service that connects as it can read and change every table and run SQL as
+superuser. `scripts/db-service-roles.sh` gives each service a login of its
+own, without superuser, with only the table privileges its code uses:
 
 | Role | Service | Cannot reach (examples) |
 |---|---|---|
@@ -371,7 +393,25 @@ None of the four can create, alter or drop anything. `acs` remains the
 owner and is used by `cmd/migrate`, `scripts/backup.sh` and
 `scripts/restore.sh` only.
 
-- **Turn on**: `scripts/db-service-roles.sh`, then `scripts/stop.sh &&
+- **New installs: on by default.** `scripts/gen-env.sh` writes
+  `ACS_DB_SERVICE_ROLES="1"` into a newly generated secrets file, and
+  `scripts/start.sh` then runs `scripts/db-service-roles.sh` once, before
+  `cmd/migrate`, when the four DSNs below are not set yet. Later starts
+  see the DSNs and change nothing (passwords are not rotated). If `psql`
+  is missing or the script fails, the services start with the shared
+  login and a warning.
+- **Existing installs (secrets file from before this, e.g. the lab):**
+  nothing changes on its own, since `gen-env.sh` never rewrites an existing
+  file; `scripts/start.sh` prints a `WARNING ... superuser` block on every
+  start until you switch. Switch-over, once, in a quiet moment (no data is
+  touched; only roles, grants and four lines in `~/.acs-secrets.env`):
+  1. `scripts/backup.sh` (as always before a change).
+  2. `command -v psql || sudo apt-get install -y postgresql-client`
+  3. `scripts/db-service-roles.sh && scripts/stop.sh && scripts/start.sh`
+  4. Check as below. To have `start.sh` recreate the logins itself after a
+     database rebuild, also add `export ACS_DB_SERVICE_ROLES="1"` to
+     `~/.acs-secrets.env` (optional).
+- **Turn on (by hand)**: `scripts/db-service-roles.sh`, then `scripts/stop.sh &&
   scripts/start.sh`. It creates the roles, writes
   `ACS_CWMP_POSTGRES_DSN`, `ACS_API_POSTGRES_DSN`, `ACS_BSS_POSTGRES_DSN`
   and `ACS_USP_POSTGRES_DSN` to the secrets file, and runs `cmd/migrate`,
@@ -380,6 +420,8 @@ owner and is used by `cmd/migrate`, `scripts/backup.sh` and
   `grep -c "permission denied" ~/acs-logs/*.log` stays at 0.
 - **Turn off**: `scripts/db-service-roles.sh --disable`, restart. Every
   service uses `ACS_POSTGRES_DSN` again and the four logins are closed.
+  It also sets `ACS_DB_SERVICE_ROLES` to `"0"` when the secrets file has
+  that line, so the next `start.sh` does not turn them back on.
 - **Rotate the passwords**: run the script again, restart.
 - **Upgrades**: nothing extra. The privileges are a table in the code
   (`backend/internal/store/dbroles/manifest.go`); each `cmd/migrate` run
@@ -501,6 +543,8 @@ missing. The four `ACS_BSS_*` rows and `ACS_TRUSTED_PROXY_CIDRS` apply only in
 | `ACS_TRUSTED_PROXY_CIDRS` | the ingress proxy | Adapter does not start (when on loopback without its own TLS). If set wrongly, every caller looks like the proxy and is refused. |
 | `ACS_MFA_REQUIRED_ROLES` | `superadmin,manager,noc` or `all` | API does not start. Operators in those roles set up two-step sign-in at their next sign-in. |
 | `ACS_WEBGUI_ALLOW_SAME_ORIGIN` | not `true` | API does not start. |
+| `ACS_DEVICE_NET_ALLOWED_CIDRS` | the CPE management networks (and VPN overlay), no `/0` | API does not start. A device whose `ConnectionRequestURL` or `UDPConnectionRequestAddress` is outside the list gets `BLOCKED_BY_POLICY` and is reached at its next periodic Inform instead; the web-GUI proxy and console bridge refuse it too. |
+| `ACS_CONNECTION_REQUEST_ALLOW_BASIC` | unset or `false` (default) | Not a start check. Leave it off: a CPE that offers only `Basic` is not woken (`HTTP_401`) and is reached at its next periodic Inform. Setting `true` sends the Connection Request password in clear to such devices. |
 | `ACS_INSECURE_DEV_MODE` | not `true` | Neither starts. |
 
 **Moving an existing production host onto this:** before restarting, (1) make

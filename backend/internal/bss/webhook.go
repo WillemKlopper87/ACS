@@ -142,6 +142,32 @@ func (r *WebhookRepository) ListSubscriptionsForAccount(ctx context.Context, acc
 	return out, rows.Err()
 }
 
+// ListSubscriptionsForAccountKeys returns the subscriptions of the
+// accounts with these registry keys. Like ListSubscriptionsForAccount it
+// leaves out fleet-wide subscriptions, and it matches on the key, not the
+// account ID, which two customers can share.
+func (r *WebhookRepository) ListSubscriptionsForAccountKeys(ctx context.Context, keys []string) ([]WebhookSubscription, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT id, account_id, account_key::text, target_url, secret, event_types, created_at
+		FROM webhook_subscriptions WHERE account_key = ANY($1::uuid[]) ORDER BY created_at ASC`, store.StringArray(keys))
+	if err != nil {
+		return nil, fmt.Errorf("list accounts' webhook subscriptions: %w", err)
+	}
+	defer rows.Close()
+	var out []WebhookSubscription
+	for rows.Next() {
+		s, err := scanSubscription(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *s)
+	}
+	return out, rows.Err()
+}
+
 // SubscriptionByID returns a subscription for authorization before a
 // destructive action. It deliberately returns ErrSubscriptionNotFound so the
 // caller can make both missing and cross-account rows non-enumerable.
