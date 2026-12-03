@@ -231,9 +231,20 @@ func main() {
 		logger.Warn(secretstore.KeyEnv + " not set — POST /bss/v1/secrets is disabled and orders cannot name a wifi_password_handle")
 	}
 
+	// Order request digests are keyed with a server secret (a request can
+	// carry a Wi-Fi passphrase): the secret-sealing key when there is one,
+	// else the OAuth signing secret, which production requires.
+	orderDigestKey := []byte(os.Getenv(secretstore.KeyEnv))
+	if len(orderDigestKey) == 0 {
+		orderDigestKey = oauthSigningSecret
+	}
+	if len(orderDigestKey) == 0 {
+		logger.Warn("neither " + secretstore.KeyEnv + " nor ACS_BSS_OAUTH_SIGNING_SECRET is set: order request digests are unkeyed SHA-256. Lab use only.")
+	}
+
 	h := &handler{
 		logger:                logger,
-		mappings:              bss.NewRepository(db).RequireAllocatedDevices(os.Getenv("ACS_BSS_REQUIRE_ALLOCATED_DEVICES") == "true"),
+		mappings:              bss.NewRepository(db).RequireAllocatedDevices(os.Getenv("ACS_BSS_REQUIRE_ALLOCATED_DEVICES") == "true").WithRequestDigestKey(orderDigestKey),
 		onboarding:            onboarding.NewRepository(db),
 		subscribers:           subscribers.NewRepository(db),
 		acs:                   bss.NewACSClient(acsBaseURL, 10*time.Second, internalServiceToken),
@@ -1434,7 +1445,7 @@ func (h *handler) createOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	// What this request asks for, in the caller's terms. A repeat of the
 	// order ID is a retry only if it asks for the same.
-	digest := bss.RequestDigest("order", req.Action, roleOrDefault(req.Role), req.ServiceType, req.Parameters)
+	digest := h.mappings.RequestDigest("order", req.Action, roleOrDefault(req.Role), req.ServiceType, req.Parameters)
 
 	if existing, err := h.mappings.FindOrder(r.Context(), req.ExternalOrderID); err != nil {
 		h.logger.Error("failed to check order idempotency", "err", err, "external_order_id", req.ExternalOrderID)
