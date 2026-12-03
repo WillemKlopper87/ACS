@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"acs/internal/config"
 	"acs/internal/connreq"
 	"acs/internal/credentials"
 	"acs/internal/devices"
@@ -60,6 +62,9 @@ type connectionRequestWorker struct {
 	// point (audit H-2/P1.2) — same policy the web-GUI proxy and CLI
 	// bridge already enforce.
 	netPolicy netguard.Policy
+	// allowBasic lets the GET answer a Basic-only 401 challenge, which
+	// sends the CR password in clear over http:// (connReqAllowBasic).
+	allowBasic bool
 	// params (optional) supplies the cached PeriodicInformInterval so the
 	// CGNAT fallback never loosens an already short interval, and the
 	// cached ConnReqJabberID the XMPP path addresses.
@@ -98,7 +103,28 @@ func (w *connectionRequestWorker) attemptGET(ctx context.Context, targetURL, use
 			return http.ErrUseLastResponse
 		},
 	}
-	return connreq.Attempt(ctx, targetURL, username, password, connReqGETTimeout, client)
+	return connreq.Attempt(ctx, targetURL, username, password, connReqGETTimeout, client, connreq.Options{AllowBasic: w.allowBasic})
+}
+
+// connReqAllowBasicEnv opts the Connection Request GET into answering a
+// Basic challenge (password in clear over http://).
+const connReqAllowBasicEnv = "ACS_CONNECTION_REQUEST_ALLOW_BASIC"
+
+// connReqAllowBasic reads connReqAllowBasicEnv. Unset means off in the
+// production profile and on in the lab (the behaviour before the switch
+// existed, which lab CPEs that offer only Basic rely on). Anything other
+// than true/false/1/0 is an error so a typo cannot silently turn it on.
+func connReqAllowBasic(getenv func(string) string, profile string) (bool, error) {
+	switch v := strings.ToLower(strings.TrimSpace(getenv(connReqAllowBasicEnv))); v {
+	case "":
+		return profile != config.ProfileProduction, nil
+	case "true", "1":
+		return true, nil
+	case "false", "0":
+		return false, nil
+	default:
+		return false, fmt.Errorf("%s must be true or false, got %q", connReqAllowBasicEnv, v)
+	}
 }
 
 // credentialFor resolves which username/password to use for this

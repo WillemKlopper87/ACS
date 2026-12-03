@@ -303,8 +303,12 @@ ACS_INSECURE_DEV_MODE (literal "true" disables secret enforcement — isolated
   shared token plus service token on cmd/bssadapter; placeholders like
   change-me and too-short values are refused at startup),
 ACS_DEVICE_NET_ALLOWED_CIDRS (cmd/api — comma-separated device networks the
-  web-GUI proxy and SSH/Telnet bridge may dial; loopback/link-local/metadata
-  are always refused),
+  Connection Request GET, the Annex G UDP Connection Request, the web-GUI
+  proxy and SSH/Telnet bridge may dial; loopback/link-local/metadata are
+  always refused; required, without /0, under ACS_DEPLOYMENT_PROFILE=production),
+ACS_CONNECTION_REQUEST_ALLOW_BASIC (cmd/api — true/false: may the Connection
+  Request GET answer a CPE's Basic challenge; default false in production,
+  true in the lab; Digest is preferred whenever offered),
 ACS_CREDENTIAL_ENCRYPTION_KEY is now also read by cmd/acs (decrypts per-device
   CWMP_DIGEST credentials — set the same value on both processes),
 ACS_UPLOAD_MAX_BYTES (cmd/api — CPE upload receipt ceiling, default 256 MiB),

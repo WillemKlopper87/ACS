@@ -15,7 +15,7 @@ func TestAttemptPlain200(t *testing.T) {
 	}))
 	defer server.Close()
 
-	got := Attempt(t.Context(), server.URL+"/cwmp", "", "", time.Second, nil)
+	got := Attempt(t.Context(), server.URL+"/cwmp", "", "", time.Second, nil, Options{AllowBasic: true})
 	if got != OutcomeHTTP200 {
 		t.Errorf("Attempt() = %q, want %q", got, OutcomeHTTP200)
 	}
@@ -28,7 +28,7 @@ func TestAttemptAccepts204AndOther2xx(t *testing.T) {
 				w.WriteHeader(status)
 			}))
 			defer server.Close()
-			if got := Attempt(t.Context(), server.URL+"/cwmp", "", "", time.Second, nil); got != OutcomeHTTP200 {
+			if got := Attempt(t.Context(), server.URL+"/cwmp", "", "", time.Second, nil, Options{AllowBasic: true}); got != OutcomeHTTP200 {
 				t.Fatalf("Attempt() = %q, want normalized success %q", got, OutcomeHTTP200)
 			}
 		})
@@ -41,14 +41,14 @@ func TestAttempt404(t *testing.T) {
 	}))
 	defer server.Close()
 
-	got := Attempt(t.Context(), server.URL+"/cwmp", "", "", time.Second, nil)
+	got := Attempt(t.Context(), server.URL+"/cwmp", "", "", time.Second, nil, Options{AllowBasic: true})
 	if got != OutcomeHTTP404 {
 		t.Errorf("Attempt() = %q, want %q", got, OutcomeHTTP404)
 	}
 }
 
 func TestAttemptUnavailableWithoutURL(t *testing.T) {
-	got := Attempt(t.Context(), "", "user", "pass", time.Second, nil)
+	got := Attempt(t.Context(), "", "user", "pass", time.Second, nil, Options{AllowBasic: true})
 	if got != OutcomeUnavailable {
 		t.Errorf("Attempt() = %q, want %q", got, OutcomeUnavailable)
 	}
@@ -61,7 +61,7 @@ func TestAttempt401WithoutCredentials(t *testing.T) {
 	}))
 	defer server.Close()
 
-	got := Attempt(t.Context(), server.URL+"/cwmp", "", "", time.Second, nil)
+	got := Attempt(t.Context(), server.URL+"/cwmp", "", "", time.Second, nil, Options{AllowBasic: true})
 	if got != OutcomeHTTP401 {
 		t.Errorf("Attempt() = %q, want %q (no retry without credentials)", got, OutcomeHTTP401)
 	}
@@ -94,7 +94,7 @@ func TestAttemptDigestChallengeSuccess(t *testing.T) {
 	}))
 	defer server.Close()
 
-	got := Attempt(t.Context(), server.URL+"/cwmp", username, password, time.Second, nil)
+	got := Attempt(t.Context(), server.URL+"/cwmp", username, password, time.Second, nil, Options{AllowBasic: true})
 	if got != OutcomeHTTP200 {
 		t.Errorf("Attempt() = %q, want %q", got, OutcomeHTTP200)
 	}
@@ -118,7 +118,7 @@ func TestAttemptDigestQOPListCaseInsensitiveAndOpaque(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
-	if got := Attempt(t.Context(), server.URL+"/cwmp", username, password, time.Second, nil); got != OutcomeHTTP200 {
+	if got := Attempt(t.Context(), server.URL+"/cwmp", username, password, time.Second, nil, Options{AllowBasic: true}); got != OutcomeHTTP200 {
 		t.Fatalf("Attempt() = %q, want %q", got, OutcomeHTTP200)
 	}
 }
@@ -137,7 +137,7 @@ func TestAttemptBasicFallback(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
-	if got := Attempt(t.Context(), server.URL+"/cwmp", "user", "pass", time.Second, nil); got != OutcomeHTTP200 {
+	if got := Attempt(t.Context(), server.URL+"/cwmp", "user", "pass", time.Second, nil, Options{AllowBasic: true}); got != OutcomeHTTP200 {
 		t.Fatalf("Attempt() = %q, want %q", got, OutcomeHTTP200)
 	}
 }
@@ -153,14 +153,14 @@ func TestAttemptDigestWrongPassword(t *testing.T) {
 	}))
 	defer server.Close()
 
-	got := Attempt(t.Context(), server.URL+"/cwmp", "user", "wrong", time.Second, nil)
+	got := Attempt(t.Context(), server.URL+"/cwmp", "user", "wrong", time.Second, nil, Options{AllowBasic: true})
 	if got != OutcomeHTTP401 {
 		t.Errorf("Attempt() = %q, want %q", got, OutcomeHTTP401)
 	}
 }
 
 func TestAttemptConnectionRefused(t *testing.T) {
-	got := Attempt(t.Context(), "http://127.0.0.1:1/cwmp", "", "", 500*time.Millisecond, nil)
+	got := Attempt(t.Context(), "http://127.0.0.1:1/cwmp", "", "", 500*time.Millisecond, nil, Options{AllowBasic: true})
 	if got != OutcomeTCPFailure {
 		t.Errorf("Attempt() = %q, want %q", got, OutcomeTCPFailure)
 	}
@@ -173,7 +173,7 @@ func TestAttemptTimeout(t *testing.T) {
 	}))
 	defer server.Close()
 
-	got := Attempt(t.Context(), server.URL+"/cwmp", "", "", 20*time.Millisecond, nil)
+	got := Attempt(t.Context(), server.URL+"/cwmp", "", "", 20*time.Millisecond, nil, Options{AllowBasic: true})
 	if got != OutcomeTimeout {
 		t.Errorf("Attempt() = %q, want %q", got, OutcomeTimeout)
 	}
@@ -224,7 +224,7 @@ func TestAttemptDigestSHA256(t *testing.T) {
 		fmt.Sprintf(`Digest realm="%s", qop="auth", nonce="%s", algorithm=SHA-256`, realm, nonce),
 		username, password, realm, nonce, sha256Hex, false)
 
-	if got := Attempt(t.Context(), server.URL+"/cwmp", username, password, time.Second, nil); got != OutcomeHTTP200 {
+	if got := Attempt(t.Context(), server.URL+"/cwmp", username, password, time.Second, nil, Options{AllowBasic: true}); got != OutcomeHTTP200 {
 		t.Errorf("Attempt() = %q, want %q — a SHA-256-only CPE could not be woken", got, OutcomeHTTP200)
 	}
 	if *requests != 2 {
@@ -238,7 +238,7 @@ func TestAttemptDigestSHA256Sess(t *testing.T) {
 		fmt.Sprintf(`Digest realm="%s", qop="auth", nonce="%s", algorithm=SHA-256-sess`, realm, nonce),
 		username, password, realm, nonce, sha256Hex, true)
 
-	if got := Attempt(t.Context(), server.URL+"/cwmp", username, password, time.Second, nil); got != OutcomeHTTP200 {
+	if got := Attempt(t.Context(), server.URL+"/cwmp", username, password, time.Second, nil, Options{AllowBasic: true}); got != OutcomeHTTP200 {
 		t.Errorf("Attempt() = %q, want %q", got, OutcomeHTTP200)
 	}
 }
@@ -249,7 +249,7 @@ func TestAttemptDigestMD5SessStillWorks(t *testing.T) {
 		fmt.Sprintf(`Digest realm="%s", qop="auth", nonce="%s", algorithm=MD5-sess`, realm, nonce),
 		username, password, realm, nonce, md5Hex, true)
 
-	if got := Attempt(t.Context(), server.URL+"/cwmp", username, password, time.Second, nil); got != OutcomeHTTP200 {
+	if got := Attempt(t.Context(), server.URL+"/cwmp", username, password, time.Second, nil, Options{AllowBasic: true}); got != OutcomeHTTP200 {
 		t.Errorf("Attempt() = %q, want %q", got, OutcomeHTTP200)
 	}
 }
@@ -283,7 +283,7 @@ func TestAttemptPrefersSHA256OverMD5(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if got := Attempt(t.Context(), server.URL+"/cwmp", username, password, time.Second, nil); got != OutcomeHTTP200 {
+	if got := Attempt(t.Context(), server.URL+"/cwmp", username, password, time.Second, nil, Options{AllowBasic: true}); got != OutcomeHTTP200 {
 		t.Fatalf("Attempt() = %q, want %q", got, OutcomeHTTP200)
 	}
 	if sawAlgorithm != "SHA-256" {
@@ -313,7 +313,7 @@ func TestAttemptUnsupportedAlgorithmFallsBackToBasic(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if got := Attempt(t.Context(), server.URL+"/cwmp", username, password, time.Second, nil); got != OutcomeHTTP200 {
+	if got := Attempt(t.Context(), server.URL+"/cwmp", username, password, time.Second, nil, Options{AllowBasic: true}); got != OutcomeHTTP200 {
 		t.Errorf("Attempt() = %q, want %q", got, OutcomeHTTP200)
 	}
 }
@@ -328,7 +328,7 @@ func TestAttemptUnsupportedAlgorithmWithNoFallback(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if got := Attempt(t.Context(), server.URL+"/cwmp", "acs-connreq", "s3cret", time.Second, nil); got != OutcomeHTTP401 {
+	if got := Attempt(t.Context(), server.URL+"/cwmp", "acs-connreq", "s3cret", time.Second, nil, Options{AllowBasic: true}); got != OutcomeHTTP401 {
 		t.Errorf("Attempt() = %q, want %q", got, OutcomeHTTP401)
 	}
 }
@@ -372,5 +372,42 @@ func TestAlgorithmFamilyAndHashSelection(t *testing.T) {
 		if fn("x") != want {
 			t.Errorf("hashForAlgorithm(%q) returned the wrong hash function", tc.algorithm)
 		}
+	}
+}
+
+// Without the opt-in a Basic-only CPE is not sent the password in clear:
+// the 401 is reported and no Authorization header is ever sent.
+func TestAttemptBasicNotAnsweredWithoutOptIn(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if auth := r.Header.Get("Authorization"); auth != "" {
+			t.Errorf("credentials sent without the Basic opt-in: %q", auth)
+		}
+		w.Header().Set("WWW-Authenticate", `Basic realm="legacy-cpe"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	if got := Attempt(t.Context(), server.URL+"/cwmp", "user", "pass", time.Second, nil, Options{}); got != OutcomeHTTP401 {
+		t.Errorf("Attempt() = %q, want %q", got, OutcomeHTTP401)
+	}
+}
+
+// Digest keeps working with Basic disallowed, even when Basic is offered first.
+func TestAttemptDigestWithoutBasicOptIn(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		if auth == "" {
+			w.Header().Add("WWW-Authenticate", `Basic realm="cpe"`)
+			w.Header().Add("WWW-Authenticate", `Digest realm="cpe", qop="auth", nonce="n1"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if !strings.HasPrefix(auth, "Digest ") {
+			t.Errorf("answered with %q, want Digest", auth)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	if got := Attempt(t.Context(), server.URL+"/cwmp", "user", "pass", time.Second, nil, Options{}); got != OutcomeHTTP200 {
+		t.Errorf("Attempt() = %q, want %q", got, OutcomeHTTP200)
 	}
 }

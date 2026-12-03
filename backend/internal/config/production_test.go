@@ -35,6 +35,7 @@ var goodAPI = []string{
 	"ACS_CREDENTIAL_ENCRYPTION_KEY", "a-real-key-0123456789",
 	"ACS_MFA_REQUIRED_ROLES", "superadmin, manager,noc",
 	"ACS_METRICS_TOKEN", "a-scrape-token-of-thirty-two-chars-0123",
+	"ACS_DEVICE_NET_ALLOWED_CIDRS", "10.99.0.0/16, 100.64.0.0/10",
 }
 
 func TestAPIProductionProblems(t *testing.T) {
@@ -48,14 +49,17 @@ func TestAPIProductionProblems(t *testing.T) {
 		env  func(string) string
 		want string
 	}{
-		"no MFA requirement":  {with(goodAPI, "ACS_MFA_REQUIRED_ROLES", ""), "missing: superadmin, manager, noc"},
-		"MFA for admins only": {with(goodAPI, "ACS_MFA_REQUIRED_ROLES", "superadmin"), "missing: manager, noc"},
-		"no encryption key":   {with(goodAPI, "ACS_CREDENTIAL_ENCRYPTION_KEY", ""), "ACS_CREDENTIAL_ENCRYPTION_KEY"},
-		"dev mode":            {with(goodAPI, DevModeEnv, "true"), DevModeEnv},
-		"web GUI sandbox off": {with(goodAPI, "ACS_WEBGUI_ALLOW_SAME_ORIGIN", "true"), "ACS_WEBGUI_ALLOW_SAME_ORIGIN"},
-		"any CORS origin":     {with(goodAPI, "ACS_API_CORS_ORIGIN", "*"), "ACS_API_CORS_ORIGIN"},
-		"open /metrics":       {with(goodAPI, "ACS_METRICS_TOKEN", ""), "ACS_METRICS_TOKEN is required"},
-		"short metrics token": {with(goodAPI, "ACS_METRICS_TOKEN", "short"), "at least 32"},
+		"no MFA requirement":   {with(goodAPI, "ACS_MFA_REQUIRED_ROLES", ""), "missing: superadmin, manager, noc"},
+		"MFA for admins only":  {with(goodAPI, "ACS_MFA_REQUIRED_ROLES", "superadmin"), "missing: manager, noc"},
+		"no encryption key":    {with(goodAPI, "ACS_CREDENTIAL_ENCRYPTION_KEY", ""), "ACS_CREDENTIAL_ENCRYPTION_KEY"},
+		"dev mode":             {with(goodAPI, DevModeEnv, "true"), DevModeEnv},
+		"web GUI sandbox off":  {with(goodAPI, "ACS_WEBGUI_ALLOW_SAME_ORIGIN", "true"), "ACS_WEBGUI_ALLOW_SAME_ORIGIN"},
+		"any CORS origin":      {with(goodAPI, "ACS_API_CORS_ORIGIN", "*"), "ACS_API_CORS_ORIGIN"},
+		"open /metrics":        {with(goodAPI, "ACS_METRICS_TOKEN", ""), "ACS_METRICS_TOKEN is required"},
+		"short metrics token":  {with(goodAPI, "ACS_METRICS_TOKEN", "short"), "at least 32"},
+		"no device networks":   {with(goodAPI, "ACS_DEVICE_NET_ALLOWED_CIDRS", ""), "ACS_DEVICE_NET_ALLOWED_CIDRS is required"},
+		"bad device network":   {with(goodAPI, "ACS_DEVICE_NET_ALLOWED_CIDRS", "10.0.0.0/33"), "ACS_DEVICE_NET_ALLOWED_CIDRS: invalid CIDR"},
+		"universal device net": {with(goodAPI, "ACS_DEVICE_NET_ALLOWED_CIDRS", "10.0.0.0/8,0.0.0.0/0"), "universal network"},
 	}
 	for name, c := range cases {
 		p := APIProductionProblems(c.env)

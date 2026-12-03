@@ -132,6 +132,8 @@ reverse proxy in front of the API and console.
 | `ACS_BSS_REQUIRE_ALLOCATED_DEVICES` (optional) | bssadapter | `true`: an ISP's integration can map or pre-provision only a device the operator has already allocated to that ISP (device import, or the device's customer set in the console). Off by default: an unassigned device joins the first ISP that names its serial. Turn it on before a second ISP is connected. |
 | `ACS_BSS_ALLOWED_CIDRS` (required in production with `naas`) | bssadapter | Source networks the `/bss/v1` and `/tmf-api` routes accept calls from; others get `403 ErrSourceNotAllowed` before authentication. Unset in lab: any source. Behind a proxy, set `ACS_TRUSTED_PROXY_CIDRS` so the real caller is seen. |
 | `ACS_BSS_REQUIRE_CUSTOMER_BOUND_CLIENTS` (required `true` in production) | bssadapter | Accept only OAuth clients bound to one customer: no shared token, no fleet-wide client. |
+| `ACS_DEVICE_NET_ALLOWED_CIDRS` (required in production) | api | Device networks (comma-separated CIDRs, no `/0`) that outbound device connections may reach: the Connection Request GET to `ConnectionRequestURL`, the Annex G UDP Connection Request to `UDPConnectionRequestAddress`, the web-GUI proxy and the SSH/Telnet bridge. Loopback, link-local (cloud metadata), multicast and unspecified addresses are always refused. Unset (lab only): any other address, private networks included. |
+| `ACS_CONNECTION_REQUEST_ALLOW_BASIC` (optional) | api | Whether the Connection Request GET may answer a CPE's `Basic` challenge (password in clear over `http://`). Default: off in the production profile, on in the lab. Digest is always preferred when offered. |
 | `ACS_WEBGUI_ALLOW_SAME_ORIGIN` (optional) | api | `true` turns off the sandbox on device web pages relayed by the web-GUI proxy. Lab only: without the sandbox a device's scripts run on the API's origin (`docs/SECURITY-ASSESSMENT-2026-11-14.md`, F1). |
 | `ACS_METRICS_TOKEN` (≥32 chars; required in production) | acs, api, bssadapter, uspc | With it set, `/metrics` needs `Authorization: Bearer <token>`. `scripts/gen-production-env.sh` generates it and `scripts/start.sh` renders the Prometheus configuration with it. Unset (lab only): `/metrics` is open. |
 | `ACS_PASSWORD_BREACH_CHECK_URL` (optional) | api | A Have I Been Pwned style range endpoint (`https://api.pwnedpasswords.com/range/`, or a copy inside the network). When set, a new operator password is refused if it appears in published breaches. Only the first five characters of the password's SHA-1 digest are sent. If the service cannot be reached the password is accepted on the other rules. |
@@ -144,7 +146,8 @@ reverse proxy in front of the API and console.
 | `ACS_BSS_OAUTH_SIGNING_SECRET` (≥32 B) **or** `ACS_BSS_API_TOKEN` | bssadapter | Inbound BSS caller auth |
 
 Recommended hardening variables: `ACS_DEVICE_NET_ALLOWED_CIDRS` (SSRF
-allowlist for the web-GUI proxy and console bridge),
+allowlist for Connection Requests, the web-GUI proxy and console bridge;
+required in production),
 `ACS_USP_ALLOWED_CIDRS` (network-level allowlist for the USP
 controller's WebSocket/MQTT listeners; identity-level allowlisting is
 unconditional — pre-register a device via the bulk-import API before

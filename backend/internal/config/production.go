@@ -125,6 +125,23 @@ func APIProductionProblems(getenv func(string) string) []string {
 	if getenv("ACS_WEBGUI_ALLOW_SAME_ORIGIN") == "true" {
 		problems = append(problems, "ACS_WEBGUI_ALLOW_SAME_ORIGIN=true is forbidden in production: it lets a device's web pages run on the console's origin")
 	}
+	// Outbound device connections (Connection Request GET and Annex G UDP,
+	// web-GUI proxy, console bridge) go to addresses the CPE reports.
+	// Without an allowlist they may reach any private network the API
+	// host can, not only the device networks.
+	devNets, err := netguard.ParseCIDRList(strings.ReplaceAll(getenv("ACS_DEVICE_NET_ALLOWED_CIDRS"), " ", ""))
+	switch {
+	case err != nil:
+		problems = append(problems, "ACS_DEVICE_NET_ALLOWED_CIDRS: "+err.Error())
+	case len(devNets) == 0:
+		problems = append(problems, "ACS_DEVICE_NET_ALLOWED_CIDRS is required in production: list the CPE management networks (and VPN overlay) that Connection Requests, the web-GUI proxy and the console bridge may reach")
+	default:
+		for _, n := range devNets {
+			if ones, _ := n.Mask.Size(); ones == 0 {
+				problems = append(problems, fmt.Sprintf("ACS_DEVICE_NET_ALLOWED_CIDRS must not contain the universal network %s", n))
+			}
+		}
+	}
 	if p := MetricsTokenProblem(getenv); p != "" {
 		problems = append(problems, p)
 	}

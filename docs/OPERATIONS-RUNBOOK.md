@@ -501,6 +501,8 @@ missing. The four `ACS_BSS_*` rows and `ACS_TRUSTED_PROXY_CIDRS` apply only in
 | `ACS_TRUSTED_PROXY_CIDRS` | the ingress proxy | Adapter does not start (when on loopback without its own TLS). If set wrongly, every caller looks like the proxy and is refused. |
 | `ACS_MFA_REQUIRED_ROLES` | `superadmin,manager,noc` or `all` | API does not start. Operators in those roles set up two-step sign-in at their next sign-in. |
 | `ACS_WEBGUI_ALLOW_SAME_ORIGIN` | not `true` | API does not start. |
+| `ACS_DEVICE_NET_ALLOWED_CIDRS` | the CPE management networks (and VPN overlay), no `/0` | API does not start. A device whose `ConnectionRequestURL` or `UDPConnectionRequestAddress` is outside the list gets `BLOCKED_BY_POLICY` and is reached at its next periodic Inform instead; the web-GUI proxy and console bridge refuse it too. |
+| `ACS_CONNECTION_REQUEST_ALLOW_BASIC` | unset or `false` (default) | Not a start check. Leave it off: a CPE that offers only `Basic` is not woken (`HTTP_401`) and is reached at its next periodic Inform. Setting `true` sends the Connection Request password in clear to such devices. |
 | `ACS_INSECURE_DEV_MODE` | not `true` | Neither starts. |
 
 **Moving an existing production host onto this:** before restarting, (1) make
