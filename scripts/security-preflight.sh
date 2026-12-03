@@ -143,6 +143,28 @@ if [ -n "${ACS_USP_ALLOWED_CIDRS:-}" ]; then
   done
 fi
 
+if [ -z "${ACS_DEVICE_NET_ALLOWED_CIDRS:-}" ]; then
+  fail "ACS_DEVICE_NET_ALLOWED_CIDRS is required in production: list the CPE networks Connection Requests may reach"
+else
+  IFS=',' read -r -a dev_cidrs <<< "$ACS_DEVICE_NET_ALLOWED_CIDRS"
+  for raw in "${dev_cidrs[@]}"; do
+    cidr="${raw//[[:space:]]/}"
+    case "$cidr" in
+      */0)
+        fail "ACS_DEVICE_NET_ALLOWED_CIDRS must not contain universal network $cidr in production"
+        ;;
+      */*) ;;
+      *)
+        fail "ACS_DEVICE_NET_ALLOWED_CIDRS entry '$cidr' is not a CIDR (address/prefix)"
+        ;;
+    esac
+  done
+fi
+case "${ACS_CONNECTION_REQUEST_ALLOW_BASIC:-}" in
+  ""|false|0) ;;
+  *) echo "WARNING: ACS_CONNECTION_REQUEST_ALLOW_BASIC sends Connection Request passwords in clear to Basic-only CPEs" >&2 ;;
+esac
+
 for pair in "ACS_TLS_CERT ACS_TLS_KEY" "ACS_USP_TLS_CERT ACS_USP_TLS_KEY"; do
   read -r cert_var key_var <<< "$pair"
   cert="${!cert_var:-}"
