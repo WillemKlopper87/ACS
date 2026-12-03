@@ -41,6 +41,11 @@ trap 'rm -rf "$WORK"; rm -f "${OUT:-/nonexistent}.partial"' EXIT
 case "$MODE" in auto|compose|local) ;; *) echo "ACS_DB_CLIENT_MODE must be auto, compose or local" >&2; exit 2 ;; esac
 
 AGE_RECIPIENTS="${ACS_BACKUP_AGE_RECIPIENT:-}"
+if [ -n "$AGE_RECIPIENTS" ] && [ -z "${AGE_RECIPIENTS//[[:space:]]/}" ]; then
+  # Set but blank: a typo, not a choice. Refuse rather than guess.
+  echo "ACS_BACKUP_AGE_RECIPIENT is set but blank: give an age public key (age1...) or unset it" >&2
+  exit 2
+fi
 if [ -n "$AGE_RECIPIENTS" ]; then
   # Asked for encryption: never fall back to plaintext.
   command -v age >/dev/null 2>&1 || { echo "ACS_BACKUP_AGE_RECIPIENT is set but age is not installed (apt-get install age)" >&2; exit 1; }

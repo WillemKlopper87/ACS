@@ -81,7 +81,9 @@ restore_store() {
     echo "restoring $archive_name into $target"
     rm -rf "$target"
     mkdir -p "$target"
-    tar -C "$target" -xf "$WORK/$archive_name.tar"
+    # The script's umask 077 protects the database dump and temp files;
+    # the stores get back the modes they were archived with.
+    ( umask 022; tar -C "$target" -xf "$WORK/$archive_name.tar" )
   fi
 }
 restore_store firmware-storage "$FW"
