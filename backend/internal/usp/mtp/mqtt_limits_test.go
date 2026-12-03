@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"math/big"
 	"net"
+	"net/netip"
 	"os"
 	"testing"
 	"time"
@@ -300,5 +301,39 @@ func TestMQTTZeroKeepaliveIsBounded(t *testing.T) {
 	}
 	if !closedWithin(t, conn, 5*time.Second) {
 		t.Fatal("silent keepalive-0 client was never disconnected")
+	}
+}
+
+// TestMQTTLongKeepaliveIsBounded: the largest keepalive (65535 s) is held
+// to MaxIdle as well.
+func TestMQTTLongKeepaliveIsBounded(t *testing.T) {
+	m := startLimitedMQTT(t, MQTTConfig{MaxIdle: 500 * time.Millisecond, ConnectTimeout: 30 * time.Second})
+	conn := dialMQTT(t, m)
+	pkt := buildMQTTConnectPacket("long-keepalive")
+	pkt[10], pkt[11] = 0xFF, 0xFF // keep alive: 65535 s
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	if _, err := conn.Write(pkt); err != nil {
+		t.Fatal(err)
+	}
+	if code := readMQTTConnackCode(t, conn); code != 0 {
+		t.Fatalf("CONNACK = %#x, want accepted", code)
+	}
+	if !closedWithin(t, conn, 5*time.Second) {
+		t.Fatal("silent client with keepalive 65535 was not disconnected after MaxIdle")
+	}
+}
+
+func TestMQTTSourceKeyGroupsIPv6By64(t *testing.T) {
+	cases := map[string]string{
+		"192.0.2.7":                "192.0.2.7",
+		"::ffff:192.0.2.7":         "192.0.2.7",
+		"2001:db8:1:2:aaaa::1":     "2001:db8:1:2::/64",
+		"2001:db8:1:2:bbbb:cc::99": "2001:db8:1:2::/64",
+		"2001:db8:1:3::1":          "2001:db8:1:3::/64",
+	}
+	for in, want := range cases {
+		if got := sourceKey(netip.MustParseAddr(in)); got != want {
+			t.Errorf("sourceKey(%s) = %s, want %s", in, got, want)
+		}
 	}
 }

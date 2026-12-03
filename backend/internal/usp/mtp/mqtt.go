@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -668,13 +669,26 @@ func newLimitListener(l net.Listener, maxOpen, maxPending, maxPendingPerSource i
 	}
 }
 
-// sourceOf is the peer's IP, the unit the per-source pending cap counts.
+// sourceOf is the unit the per-source pending cap counts: an IPv4
+// address (IPv4-mapped IPv6 unmapped), or an IPv6 /64, since one host
+// usually controls a whole /64 and could otherwise rotate addresses.
 func sourceOf(c net.Conn) string {
 	addr := c.RemoteAddr().String()
-	if host, _, err := net.SplitHostPort(addr); err == nil {
-		return host
+	if ap, err := netip.ParseAddrPort(addr); err == nil {
+		return sourceKey(ap.Addr())
 	}
 	return addr
+}
+
+func sourceKey(ip netip.Addr) string {
+	ip = ip.Unmap().WithZone("")
+	if ip.Is4() {
+		return ip.String()
+	}
+	if p, err := ip.Prefix(64); err == nil {
+		return p.String()
+	}
+	return ip.String()
 }
 
 func (l *limitListener) takeSourceSlot(src string) bool {
@@ -746,12 +760,14 @@ func (c *limitConn) connected() {
 
 // SetDeadline is how mochi applies a client's keepalive: it calls it after
 // CONNECT and after every packet read. Keepalive 0 means a zero time (no
-// deadline), which would let a silent client hold a connection slot
-// forever; it gets the listener's idle cap instead.
+// deadline) and the largest keepalive is about 27 hours, either of which
+// would let a silent client hold a connection slot that long; no deadline
+// may lie further out than the listener's idle cap. A client with a
+// keepalive above about MaxIdle/1.5 must send something within MaxIdle.
 func (c *limitConn) SetDeadline(t time.Time) error {
 	c.connected()
-	if t.IsZero() {
-		t = time.Now().Add(c.l.maxIdle)
+	if limit := time.Now().Add(c.l.maxIdle); t.IsZero() || t.After(limit) {
+		t = limit
 	}
 	return c.Conn.SetDeadline(t)
 }
