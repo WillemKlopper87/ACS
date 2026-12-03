@@ -124,20 +124,22 @@ func (r *Repository) AssignAccountOwner(ctx context.Context, accountID, customer
 	return nil
 }
 
-// OwnedAccounts lists a customer's accounts.
-func (r *Repository) OwnedAccounts(ctx context.Context, customerID string) (map[string]bool, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT account_id FROM bss_accounts WHERE customer_id = $1::uuid`, customerID)
+// OwnedAccountKeys lists a customer's accounts: account ID to registry
+// key. Rows that name an account are found by the key, never by the ID,
+// which another customer may use too.
+func (r *Repository) OwnedAccountKeys(ctx context.Context, customerID string) (map[string]string, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT account_id, id::text FROM bss_accounts WHERE customer_id = $1::uuid`, customerID)
 	if err != nil {
 		return nil, fmt.Errorf("list owned accounts: %w", err)
 	}
 	defer rows.Close()
-	out := map[string]bool{}
+	out := map[string]string{}
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var id, key string
+		if err := rows.Scan(&id, &key); err != nil {
 			return nil, err
 		}
-		out[id] = true
+		out[id] = key
 	}
 	return out, rows.Err()
 }

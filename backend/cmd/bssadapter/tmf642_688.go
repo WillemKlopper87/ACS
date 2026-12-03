@@ -1,6 +1,8 @@
 package main
 
 import (
+	"acs/internal/accounts"
+	"acs/internal/auth"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -126,39 +128,29 @@ func (h *handler) listTMF688Hubs(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	subs, err := h.webhooks.ListSubscriptions(r.Context())
+	var (
+		subs []bss.WebhookSubscription
+		err  error
+	)
+	if claims.GlobalAccess {
+		subs, err = h.webhooks.ListSubscriptions(r.Context())
+	} else {
+		// A scoped client sees the hubs of its own accounts, found by
+		// registry key: account IDs are unique per customer only, so
+		// matching on the ID would show another ISP's hubs.
+		var keys []string
+		keys, err = h.callerAccountKeys(r, claims)
+		if err == nil {
+			subs, err = h.webhooks.ListSubscriptionsForAccountKeys(r.Context(), keys)
+		}
+	}
 	if err != nil {
+		h.logger.Error("failed to list TMF688 hubs", "err", err)
 		writeError(w, 500, "ErrInternal", "internal error")
 		return
 	}
-	allowedAccounts := map[string]struct{}{}
-	for _, id := range claims.AccountIDs {
-		allowedAccounts[id] = struct{}{}
-	}
-	if claims.CustomerID != "" {
-		owned, err := h.mappings.OwnedAccounts(r.Context(), claims.CustomerID)
-		if err != nil {
-			writeError(w, 500, "ErrInternal", "internal error")
-			return
-		}
-		listed := allowedAccounts
-		allowedAccounts = map[string]struct{}{}
-		for id := range owned {
-			if _, ok := listed[id]; ok || len(listed) == 0 {
-				allowedAccounts[id] = struct{}{}
-			}
-		}
-	}
 	out := make([]map[string]any, 0, len(subs))
 	for _, s := range subs {
-		if !claims.GlobalAccess {
-			if s.AccountID == nil {
-				continue
-			}
-			if _, allowed := allowedAccounts[*s.AccountID]; !allowed {
-				continue
-			}
-		}
 		out = append(out, map[string]any{"id": s.ID, "callback": s.TargetURL, "accountId": s.AccountID, "eventTypes": s.EventTypes, "createdAt": s.CreatedAt})
 	}
 	offset, end := tmfPageQuery(r, len(out))
@@ -170,6 +162,42 @@ func (h *handler) listTMF688Hubs(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Total-Count", strconv.Itoa(len(out)))
 	w.Header().Set("X-Result-Count", strconv.Itoa(len(page)))
 	writeJSON(w, 200, selected)
+}
+
+// callerAccountKeys returns the registry keys of the accounts a scoped
+// (not global) client may read. A client bound to a customer has that
+// customer's accounts, narrowed to its account list if it has one. A
+// legacy client that only lists account IDs has the account each ID names
+// unambiguously; an ID several customers use names none of them for it.
+func (h *handler) callerAccountKeys(r *http.Request, claims *auth.Claims) ([]string, error) {
+	var keys []string
+	if claims.CustomerID != "" {
+		owned, err := h.mappings.OwnedAccountKeys(r.Context(), claims.CustomerID)
+		if err != nil {
+			return nil, err
+		}
+		listed := map[string]bool{}
+		for _, id := range claims.AccountIDs {
+			listed[id] = true
+		}
+		for id, key := range owned {
+			if len(listed) == 0 || listed[id] {
+				keys = append(keys, key)
+			}
+		}
+		return keys, nil
+	}
+	for _, id := range claims.AccountIDs {
+		key, err := h.mappings.AccountKey(r.Context(), id)
+		if errors.Is(err, accounts.ErrAmbiguous) || (err == nil && key == accounts.None) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
+	return keys, nil
 }
 
 func (h *handler) getTMF688Event(w http.ResponseWriter, r *http.Request) {
