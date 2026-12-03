@@ -345,8 +345,11 @@ ACS_LAB_TLS_EMAIL (start.sh, lab profile — the https names of the console, API
 ACS_INTEGRATION_MODE (naas [default] or standalone — whether the BSS adapter
   and the NaaS parts of the console are in use),
 ACS_CWMP_POSTGRES_DSN, ACS_API_POSTGRES_DSN, ACS_BSS_POSTGRES_DSN,
-ACS_USP_POSTGRES_DSN (optional — a separate database login per service, created
-  by scripts/db-service-roles.sh; without them every service uses ACS_POSTGRES_DSN),
+ACS_USP_POSTGRES_DSN (a separate non-superuser database login per service,
+  created by scripts/db-service-roles.sh; start.sh does that on first start
+  when the secrets file has ACS_DB_SERVICE_ROLES="1", which new files from
+  gen-env.sh do; without them every service uses ACS_POSTGRES_DSN, the
+  superuser, and start.sh warns),
 ACS_METRICS_TOKEN (all services — bearer token for /metrics, at least 32
   characters; required in the production profile; start.sh writes it into the
   Prometheus configuration it renders),

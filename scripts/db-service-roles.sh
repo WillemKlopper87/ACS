@@ -31,6 +31,10 @@
 #   scripts/db-service-roles.sh            enable, or rotate the passwords
 #   scripts/db-service-roles.sh --disable  go back to the shared login
 #
+# scripts/start.sh runs this automatically (with ACS_ROLES_SKIP_MIGRATE=1)
+# when the secrets file has ACS_DB_SERVICE_ROLES="1" and the per-service
+# DSNs are not set yet; new secrets files from gen-env.sh have that line.
+#
 # Honours ACS_SECRETS_FILE (default ~/.acs-secrets.env) and, like
 # scripts/grafana-db-role.sh, ACS_POSTGRES_HOST / _PORT / _DB / _USER.
 set -euo pipefail
@@ -90,6 +94,10 @@ SELECT format('ALTER ROLE %I NOLOGIN', :'role')
  WHERE EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'role') \gexec
 SQL
   done
+  # Otherwise scripts/start.sh would turn them straight back on.
+  if grep -q '^export ACS_DB_SERVICE_ROLES=' "$SECRETS_FILE"; then
+    set_secret ACS_DB_SERVICE_ROLES 'export ACS_DB_SERVICE_ROLES="0"'
+  fi
   echo "Per-service database logins disabled: all services use ACS_POSTGRES_DSN again."
   echo "Restart the services (scripts/stop.sh, then scripts/start.sh)."
   exit 0
@@ -116,6 +124,12 @@ SQL
 done
 
 # The privileges themselves come from cmd/migrate, as the owner.
+# scripts/start.sh sets ACS_ROLES_SKIP_MIGRATE=1: it runs cmd/migrate
+# itself straight afterwards.
+if [ "${ACS_ROLES_SKIP_MIGRATE:-}" = "1" ]; then
+  echo "Roles created; cmd/migrate (run next by scripts/start.sh) grants their privileges."
+  exit 0
+fi
 echo "=== Granting privileges (cmd/migrate) ==="
 if [ -x "$ROOT/backend/bin/migrate" ] && [ -z "${ACS_ROLES_REBUILD_MIGRATE:-}" ]; then
   "$ROOT/backend/bin/migrate"

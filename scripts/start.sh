@@ -294,6 +294,18 @@ go build -o bin/migrate ./cmd/migrate
 # embedded migrations before any service accepts CPE traffic. Running this
 # again is idempotent, and any migration/checksum mismatch fails the launch
 # rather than leaving a partially initialized control plane.
+# Per-service, non-superuser database logins (scripts/service-db-logins.sh).
+# The roles must exist before cmd/migrate below grants their privileges.
+# shellcheck source=scripts/service-db-logins.sh
+source "$ROOT/scripts/service-db-logins.sh"
+if [ "${ACS_ENV_ALREADY_LOADED:-0}" = "1" ]; then
+  # Preloaded (production) environment: its secrets are not in the file
+  # gen-env.sh manages, so only report.
+  service_db_logins_configured || warn_shared_db_login
+else
+  ensure_service_db_logins "$ROOT" "${SECRETS_FILE:-$HOME/.acs-secrets.env}"
+fi
+
 echo "=== Applying and checking ACS database migrations ==="
 ./bin/migrate
 ./bin/migrate -check > "$LOG_DIR/migration-check.json"

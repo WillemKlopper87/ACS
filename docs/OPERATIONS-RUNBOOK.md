@@ -377,9 +377,10 @@ an account of the same ID (`docs/TENANT-SCOPED-IDS-DESIGN.md`).
 
 ## Separate database logins per service
 
-By default every service connects as `acs`, the role that owns the schema.
-`scripts/db-service-roles.sh` gives each service a login of its own with
-only the table privileges its code uses:
+`acs` owns the schema and, in the Compose Postgres, is a superuser: a
+service that connects as it can read and change every table and run SQL as
+superuser. `scripts/db-service-roles.sh` gives each service a login of its
+own, without superuser, with only the table privileges its code uses:
 
 | Role | Service | Cannot reach (examples) |
 |---|---|---|
@@ -392,7 +393,25 @@ None of the four can create, alter or drop anything. `acs` remains the
 owner and is used by `cmd/migrate`, `scripts/backup.sh` and
 `scripts/restore.sh` only.
 
-- **Turn on**: `scripts/db-service-roles.sh`, then `scripts/stop.sh &&
+- **New installs: on by default.** `scripts/gen-env.sh` writes
+  `ACS_DB_SERVICE_ROLES="1"` into a newly generated secrets file, and
+  `scripts/start.sh` then runs `scripts/db-service-roles.sh` once, before
+  `cmd/migrate`, when the four DSNs below are not set yet. Later starts
+  see the DSNs and change nothing (passwords are not rotated). If `psql`
+  is missing or the script fails, the services start with the shared
+  login and a warning.
+- **Existing installs (secrets file from before this, e.g. the lab):**
+  nothing changes on its own, since `gen-env.sh` never rewrites an existing
+  file; `scripts/start.sh` prints a `WARNING ... superuser` block on every
+  start until you switch. Switch-over, once, in a quiet moment (no data is
+  touched; only roles, grants and four lines in `~/.acs-secrets.env`):
+  1. `scripts/backup.sh` (as always before a change).
+  2. `command -v psql || sudo apt-get install -y postgresql-client`
+  3. `scripts/db-service-roles.sh && scripts/stop.sh && scripts/start.sh`
+  4. Check as below. To have `start.sh` recreate the logins itself after a
+     database rebuild, also add `export ACS_DB_SERVICE_ROLES="1"` to
+     `~/.acs-secrets.env` (optional).
+- **Turn on (by hand)**: `scripts/db-service-roles.sh`, then `scripts/stop.sh &&
   scripts/start.sh`. It creates the roles, writes
   `ACS_CWMP_POSTGRES_DSN`, `ACS_API_POSTGRES_DSN`, `ACS_BSS_POSTGRES_DSN`
   and `ACS_USP_POSTGRES_DSN` to the secrets file, and runs `cmd/migrate`,
@@ -401,6 +420,8 @@ owner and is used by `cmd/migrate`, `scripts/backup.sh` and
   `grep -c "permission denied" ~/acs-logs/*.log` stays at 0.
 - **Turn off**: `scripts/db-service-roles.sh --disable`, restart. Every
   service uses `ACS_POSTGRES_DSN` again and the four logins are closed.
+  It also sets `ACS_DB_SERVICE_ROLES` to `"0"` when the secrets file has
+  that line, so the next `start.sh` does not turn them back on.
 - **Rotate the passwords**: run the script again, restart.
 - **Upgrades**: nothing extra. The privileges are a table in the code
   (`backend/internal/store/dbroles/manifest.go`); each `cmd/migrate` run
