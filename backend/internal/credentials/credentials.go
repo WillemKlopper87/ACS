@@ -75,6 +75,7 @@ const (
 
 var (
 	ErrNotFound           = errors.New("credential not found")
+	ErrNotPending         = errors.New("credential is not pending")
 	ErrNoActiveCredential = errors.New("no active credential for device")
 )
 
@@ -354,6 +355,11 @@ func (r *Repository) Activate(ctx context.Context, id string) (*Credential, erro
 	}
 	if err != nil {
 		return nil, err
+	}
+	// Re-checked under the row lock: a bootstrap Inform may have revoked
+	// this credential between the caller's status check and here.
+	if cred.Status != StatusPending {
+		return nil, ErrNotPending
 	}
 
 	if _, err := tx.ExecContext(ctx, `

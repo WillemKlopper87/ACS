@@ -155,6 +155,21 @@ func loadConfig(getenv func(string) string, log *slog.Logger) (serviceConfig, er
 		}
 	}
 
+	// Plaintext USP carries no client identity: anyone who can reach the
+	// listener can claim a pre-registered agent's EndpointID. Outside
+	// loopback it therefore needs a real network allowlist.
+	if allowPlaintext && !hasRestrictiveCIDR(allowedCIDRs) {
+		for _, key := range []string{"ACS_USP_WS_ADDR", "ACS_USP_MQTT_ADDR"} {
+			addr := getenv(key)
+			if addr == "" {
+				addr = map[string]string{"ACS_USP_WS_ADDR": ":9877", "ACS_USP_MQTT_ADDR": ":1883"}[key]
+			}
+			if !isLoopbackListenAddr(addr) {
+				problems = append(problems, fmt.Sprintf("%s=%q serves plaintext USP beyond loopback: set ACS_USP_ALLOWED_CIDRS to the agents' networks (not 0.0.0.0/0), or listen on 127.0.0.1", key, addr))
+			}
+		}
+	}
+
 	if len(problems) > 0 {
 		return serviceConfig{}, fmt.Errorf("uspc: invalid configuration:\n  - %s", strings.Join(problems, "\n  - "))
 	}
@@ -184,6 +199,34 @@ func loadConfig(getenv func(string) string, log *slog.Logger) (serviceConfig, er
 
 		AllowedCIDRs: allowedCIDRs,
 	}, nil
+}
+
+// hasRestrictiveCIDR reports whether the allowlist names at least one
+// network and none of them is universal.
+func hasRestrictiveCIDR(networks []*net.IPNet) bool {
+	if len(networks) == 0 {
+		return false
+	}
+	for _, n := range networks {
+		if isUniversalCIDR(n) {
+			return false
+		}
+	}
+	return true
+}
+
+// isLoopbackListenAddr reports whether a listen address binds loopback only.
+// An empty host (":1883") or a wildcard binds every interface.
+func isLoopbackListenAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func isUniversalCIDR(network *net.IPNet) bool {

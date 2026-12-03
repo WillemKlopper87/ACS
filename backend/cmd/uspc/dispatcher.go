@@ -943,6 +943,16 @@ func (d *dispatcher) classifyAndFail(ctx context.Context, job *jobs.Job, from us
 // resolution here doesn't mean the device has nothing else queued.
 func (d *dispatcher) resolveSuccess(ctx context.Context, job *jobs.Job, from usp.EndpointID, detail dispatchResultDetail) {
 	if d.stillResolvable(ctx, job, from) {
+		// The job row is listed to every role, so it gets masked values:
+		// secrets redacted, subscriber identifiers masked. The raw values
+		// were already used for the cache write and the write check.
+		if len(detail.Params) > 0 {
+			masked := make(map[string]string, len(detail.Params))
+			for path, value := range detail.Params {
+				masked[path] = parameters.MaskForDisplay(path, value)
+			}
+			detail.Params = masked
+		}
 		if err := d.jobsRepo.MarkSuccessWithDetail(ctx, job.ID, detail); err != nil {
 			d.log.Warn("uspc: dispatcher: failed to mark job success", "job_id", job.ID, "device_id", job.DeviceID, "endpoint", from, "error", err)
 		}

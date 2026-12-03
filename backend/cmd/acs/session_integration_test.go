@@ -790,3 +790,28 @@ func TestIntegration_FirstContactWithItsOwnCredentialStartsDiscovery(t *testing.
 		t.Errorf("parameter discoveries after a second Inform = %d, want still 1", got)
 	}
 }
+
+// A request the ACS cannot parse is logged by size and hash, never by its
+// content: an Inform or a read reply carries full subscriber identifiers and
+// can carry secrets (security review, batch 1).
+func TestIntegration_MalformedBodyIsNotLogged(t *testing.T) {
+	h, srv, _ := newTestGateway(t)
+	var logs strings.Builder
+	h.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	cpe := &mockCPE{t: t, client: srv.Client(), url: srv.URL + "/cwmp"}
+	cpe.post(periodicInform(t))
+	body := "<soap-env:Envelope><Value>655010000000011</Value><Value>hunter2-secret</Value><unclosed>"
+	if code, _ := cpe.post(body); code != 400 {
+		t.Fatalf("malformed XML: %d, want 400", code)
+	}
+	out := logs.String()
+	if !strings.Contains(out, "malformed SOAP/XML") {
+		t.Fatalf("the parse error was not logged: %s", out)
+	}
+	if strings.Contains(out, "655010000000011") || strings.Contains(out, "hunter2-secret") {
+		t.Fatalf("the request body was logged: %s", out)
+	}
+	if !strings.Contains(out, "body_bytes=") || !strings.Contains(out, "body_sha256=") {
+		t.Fatalf("the log lacks the size and hash: %s", out)
+	}
+}

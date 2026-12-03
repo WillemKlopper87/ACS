@@ -1,5 +1,8 @@
 # TR-069 ACS — Handoff (state as of 2026-08-18)
 
+> **Latest:** the in-progress security fix batch (2026-12-02) is the first
+> section below, "Current work: security fix batch 1".
+
 Written for the next agent/engineer picking this project up. It records what
 exists, what was verified today, what is missing, and what the previous
 reviewer would have done differently. Read this before the 90 KB build plan.
@@ -38,6 +41,135 @@ reviewer would have done differently. Read this before the 90 KB build plan.
 > WebSocket/MQTT support already provides for that protocol).
 
 ---
+
+## Current work: security fix batch 1 (as of 2026-12-02)
+
+Last updated 2026-12-02. Repository `WillemKlopper87/ACS`, local branch `fix/security-batch-1` (cut from `main` at `7562190`). Nothing on this branch is pushed.
+
+### 1. The goal
+
+A security scan of `main` (`7562190`, 2026-11-27) found four high and about fourteen medium issues. The goal of this batch is to fix the six most urgent ones, each with a test that fails before the fix and passes after it, then run the full local CI and open one pull request.
+
+| # | Finding | Severity |
+|---|---|---|
+| 1 | Lab USP controller accepts any client: anyone can register as a pre-registered device and get its jobs, or forge MQTT replies | High (live on the lab) |
+| 2 | The shared bootstrap credential can claim a sold-but-not-installed serial and receive that device's own credential (an existing PENDING credential is also re-served on request) | High |
+| 3 | A BSS client can blind fault alerting for every customer by posting future-dated TMF688 events | High |
+| 4 | USP read results stored and served unmasked (full IMSI/ICCID/MSISDN, Wi-Fi keys) to read-only operators | High (POPIA) |
+| 5 | A malformed CWMP request logs its whole body (up to 4 MiB, with subscriber identifiers) | Medium (POPIA) |
+| 6 | A Digest header with two `username` directives gets past the production ban on the shared credential | Medium |
+
+The scan's medium and low findings are a planned second PR (see Next steps).
+
+### 2. Where things stand
+
+| # | Finding | State |
+|---|---|---|
+| 4 | USP job results unmasked | Fixed and committed (`01b36b0`, follow-up `61c8227`) |
+| 5 | Body logged on parse error | Fixed and committed (`d1b7109`) |
+| 6 | Duplicate Digest directive | Fixed and committed (`52f40d6`) |
+| 3 | Future-dated TMF688 events | Fixed and committed (`1d50477`, follow-up `55de64c`: 15 s settle window, bounded retry) |
+| 2 | Bootstrap claim | Partly fixed (`bc46055`, `2534faa`): a fresh PENDING credential every time, replacements logged, counted and alerted. Claiming a sold serial that has never connected still needs the owner's decision |
+| 1 | Lab USP | Fixed (`c4a519d`, `68511fd`, `bba8f33`): plaintext beyond loopback needs `ACS_USP_ALLOWED_CIDRS`; lab MQTT pins a client to its first EndpointID and has a topic ACL. Re-link refusal deliberately not done (breaks a device reconnecting under a new EndpointID) |
+
+Scanner follow-ups are committed (`044a785`). A whole-branch review found two more issues, fixed in `14d243c` (the identifier mask was not idempotent; `Activate` could revive a just-revoked credential). Local CI on 2026-12-02: all Go, migration, frontend and govulncheck stages pass on `14d243c`; e2e, gitleaks and the image scans (frontend image now clean) passed on `044a785`. Not pushed; no pull request exists.
+
+**Lab impact on deploy:** the lab env has `ACS_USP_WS_ADDR=":9877"`, `ACS_USP_MQTT_ADDR=":1883"`, plaintext and no CIDRs, so the new `uspc` will refuse to start there. Before deploying, the owner sets `ACS_USP_ALLOWED_CIDRS` to the CPE's networks in `~/.acs-secrets.env` (or moves both listeners to `127.0.0.1`).
+
+### 3. Files involved
+
+Committed:
+
+- `backend/internal/parameters/display.go`, `display_test.go`: new: `MaskForDisplay` and `MaskResultDetail`
+- `backend/cmd/uspc/dispatcher.go`, `dispatcher_test.go`: the job row gets masked values
+- `backend/cmd/api/job_handlers.go`, `job_mask_test.go` (new): every job response masks `result_detail`
+- `backend/cmd/acs/session.go`, `session_integration_test.go`: body size and hash logged instead of the body
+- `backend/internal/auth/digest.go`, `digest_test.go`: duplicate-directive refusal, exported `DigestUsername`
+- `backend/cmd/acs/mux.go`, `mux_test.go`: the production guard uses the verifier's parser
+
+Uncommitted (finding 3):
+
+- `backend/internal/store/migrations/0108_tmf_events_received_at.sql` (new)
+- `backend/internal/bss/tmf_operations.go`: `EventRecord.ReceivedAt`, new `ListFaultEventsAfter`
+- `backend/cmd/bssadapter/tmf642_688.go`: refuses an `eventTime` more than 5 minutes ahead
+- `backend/cmd/bssadapter/incident_worker.go`: `ingestTMFFaults` walks a cursor; per-event work moved to `ingestTMFFault`
+- `backend/cmd/bssadapter/main.go`: `faultCursor` field on the handler
+- `backend/cmd/bssadapter/fault_ingest_test.go` (new)
+
+Still to touch (findings 1 and 2):
+
+- Bootstrap: `backend/cmd/acs/bootstrap_graduation.go`, `backend/internal/credentials/bootstrap.go`
+- USP: `backend/cmd/uspc/main.go`, `backend/internal/usp/mtp/{mqtt.go,security.go,identity.go}`, `backend/internal/devices/usp_agents.go`, `scripts/gen-env.sh`
+
+### 4. What changed
+
+- **Masking (finding 4).** USP Get results keep raw values for the cache write and the write check, but the copy stored in the job row is masked: secrets become `***REDACTED***`, and subscriber identifiers are masked the same way as the SIM view. Because older rows may still hold raw values, `toJobResponse` also masks `result_detail` for every job listing. Inside a stored `params` map every value is masked, dotted key or not.
+- **Logging (finding 5).** A CWMP request that fails to parse is logged as `body_bytes` plus the first 8 bytes of its SHA-256 (`body_sha256`), never its content.
+- **Digest (finding 6).**
+  - Directive names are now case-insensitive.
+  - A repeated directive makes the header unusable: the verifier rejects it, and the production guard answers 403.
+  - The guard reads the username with the verifier's own parser, so the two can no longer disagree.
+- **TMF688 (finding 3, uncommitted).**
+  - `tmf_events` gets a server-set `received_at` column. Existing rows are backfilled with the earlier of their event time and now, so a row already dated in the future cannot block anything.
+  - Fault ingestion walks `DeviceFault` events by `(received_at, id)` in pages and remembers where it stopped. It starts 10 minutes back after a restart.
+  - Escalation now counts from `received_at`.
+  - The TMF688 endpoint returns 400 for an `eventTime` more than 5 minutes in the future.
+  - Side effect: an event already ingested is never re-read, so it cannot reopen an incident that has since recovered (the old code could).
+
+### 5. What failed and why
+
+- **Scanner downloads were blocked.** The permission check refused a combined command that would have downloaded `gosec` and `staticcheck`, so neither has run. Only the repo's own scanners ran (govulncheck, npm audit, gitleaks, Trivy).
+- **Gitleaks first failed on a path, not a finding.** Git Bash rewrote the `/repo` mount path. Rerun with `MSYS_NO_PATHCONV=1`, it reported one hit: a published test vector in `backend/cmd/bssadapter/webhook_signature_test.go`, which is a false positive and still needs an ignore entry.
+- **Frontend image Trivy failure.** Six HIGH `libxml2` CVEs. The Dockerfile already runs `apk upgrade`, but Docker reused a stale cached layer; a fresh `apk upgrade` installs the fixed `libxml2` 2.13.9-r5. The lab's frontend image may be in the same state.
+- **Shell edits failed several times.** Bash heredocs holding Python with triple quotes failed to parse; nothing was applied each time, and the edits were redone with the file tools. One earlier Python edit on Windows used the default cp1252 encoding: it emptied `SimPanel.tsx` and garbled bullet characters in a test (both restored from git then). **Write any scripted edit with explicit `encoding='utf-8'`.**
+- **The test database stopped.** `acs-ci-pg` had stopped between sessions, so the first test run of the day failed to connect. `docker start acs-ci-pg` fixed it.
+- **The finding-3 suites were not finished.** The full `cmd/bssadapter`, `internal/bss/...` and `internal/store/...` run was stopped when work was paused, so finding 3 is verified only by its own two tests.
+
+### 6. Next steps
+
+Steps 1 to 4 below are done; they are kept for the record.
+
+1. **Finish finding 3.**
+   - Start the test database (`docker start acs-ci-pg`).
+   - Run `go test ./cmd/bssadapter/ ./internal/bss/... ./internal/store/... -p 1` with `GOTOOLCHAIN` from `go.mod` and `ACS_TEST_POSTGRES_DSN=postgres://acs:acs@127.0.0.1:55440/acs?sslmode=disable` (the throwaway database only).
+   - If `dbroles` asks for it, regenerate the manifest with `ACS_UPDATE_DB_GRANTS=1` and read the diff, then commit.
+2. **Finding 2, bootstrap.**
+   - Rotate instead of re-serving: always mint a new PENDING credential and revoke the old one.
+   - Decide with the owner how far to go next. Options: require a known or pre-registered serial in production; a per-unit enrolment secret; or make the SIM identity check mandatory before onboarding configuration goes to a bootstrap-graduated device.
+   - Rotation and a known-serial gate alone do **not** stop the claim of a sold, pre-registered serial.
+3. **Finding 1, lab USP.**
+   - Bind each MQTT connection to its first `From` and refuse wildcard subscriptions.
+   - Refuse to re-link a device already linked to another endpoint.
+   - Refuse plaintext USP listeners on non-loopback addresses without `ACS_USP_ALLOWED_CIDRS`. Do this without regenerating `~/.acs-secrets.env`, and tell the owner if the lab env needs a line changed.
+   - **Until this is deployed, close ports 9877 and 1883 in the lab's AWS security group.**
+4. **Two small scanner follow-ups** (can ride in this PR):
+   - A gitleaks ignore entry for the false positive.
+   - Make the frontend image's `apk upgrade` layer rebuild, then rebuild the lab frontend image.
+5. **Verify and open the PR.**
+   - Run `MSYS_NO_PATHCONV=1 bash scripts/ci-local.sh --e2e` (plus `--secrets`).
+   - Get a fresh whole-branch review.
+   - Push and open the PR, merging only with the owner's approval.
+6. **Second PR (medium findings):**
+   - Secrets in templates and policies shown to read-only operators.
+   - Read-only operators can download config backups.
+   - Subscriber lookup returns full addresses.
+   - TMF688 hubs skip webhook target and secret checks.
+   - Hub listing leaks webhooks across ISPs.
+   - TMF events can name another customer's device.
+   - BSS orders keep Wi-Fi passphrases in plaintext.
+   - Connection-request URLs reach private networks, and the UDP path is unchecked.
+   - The service-token allowlist can be bypassed into `/webgui/proxy`.
+   - Backups are world-readable and unencrypted.
+   - Services connect to Postgres as a superuser.
+   - The lab `:8080` is reachable without TLS.
+   - USP MQTT has no packet size limit.
+
+Working rules that apply:
+
+- The owner approves every push, merge and deploy.
+- Never touch `~/.acs-secrets.env` or the lab database from tests.
+- Keep full IMSI, ICCID, MSISDN and IMEI values out of logs, commits and PRs.
+- Use `scripts/ci-local.sh`, not GitHub Actions.
 
 ## 0. Orientation — two lineages, one live codebase
 

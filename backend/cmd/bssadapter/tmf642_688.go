@@ -302,6 +302,10 @@ func (h *handler) patchTMF642Alarm(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, tmf642AlarmResponse(a))
 }
 
+// maxEventClockSkew is how far ahead of the ACS clock a TMF688 eventTime may
+// be: enough for an unsynchronised sender, too little to stay "newest".
+const maxEventClockSkew = 5 * time.Minute
+
 func (h *handler) createTMF688Event(w http.ResponseWriter, r *http.Request) {
 	var req tmf688EventRequest
 	if json.NewDecoder(r.Body).Decode(&req) != nil || strings.TrimSpace(req.SourceKey) == "" || strings.TrimSpace(req.EventType) == "" {
@@ -313,6 +317,12 @@ func (h *handler) createTMF688Event(w http.ResponseWriter, r *http.Request) {
 	}
 	at := time.Now().UTC()
 	if req.EventTime != nil {
+		// An event may be reported late, but not dated ahead of the clock
+		// (allowing a little skew): event times order what alerting reads.
+		if req.EventTime.After(at.Add(maxEventClockSkew)) {
+			writeError(w, 400, "ErrInvalidRequest", "eventTime is in the future")
+			return
+		}
 		at = req.EventTime.UTC()
 	}
 	payload, _ := json.Marshal(req.Payload)

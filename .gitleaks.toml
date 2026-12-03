@@ -8,6 +8,10 @@
 #                             secret the ACS holds, never the secret itself
 # The match is on the key, so a real secret under any other key, in the
 # fixtures or anywhere else, is still reported.
+#
+# One value is allowed outright: the example secret published in the
+# Standard Webhooks specification, used as a test vector in
+# backend/cmd/bssadapter/webhook_signature_test.go.
 
 [extend]
 useDefault = true
@@ -17,4 +21,5 @@ description = "Non-secret identifiers in event payloads and secret-handle refere
 regexTarget = "line"
 regexes = [
   '''"(sourceKey|conditionKey|secret_handle|wifi_password_handle)"\s*:\s*"[^"]*"''',
+  '''whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw''',
 ]

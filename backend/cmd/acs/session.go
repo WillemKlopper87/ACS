@@ -4,6 +4,9 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+
 	"acs/internal/captures"
 	"acs/internal/cwmp"
 	"acs/internal/devices"
@@ -181,7 +184,11 @@ func (h *handler) handleCWMP(w http.ResponseWriter, r *http.Request) {
 
 	env, err := cwmp.ParseEnvelope(raw)
 	if err != nil {
-		h.logger.Error("malformed SOAP/XML", "err", err, "remote", r.RemoteAddr, "body", string(raw))
+		// Never the body itself: an Inform or a read reply carries full
+		// subscriber identifiers and can carry secrets. Size and hash are
+		// enough to match the request against a packet capture.
+		sum := sha256.Sum256(raw)
+		h.logger.Error("malformed SOAP/XML", "err", err, "remote", r.RemoteAddr, "body_bytes", len(raw), "body_sha256", hex.EncodeToString(sum[:8]))
 		http.Error(w, "malformed XML", http.StatusBadRequest)
 		return
 	}

@@ -243,6 +243,11 @@ services:
       ACS_USP_POSTGRES_DSN: postgres://acs${ACS_USP_DB_PASSWORD:+_usp}:${ACS_USP_DB_PASSWORD:-${ACS_POSTGRES_PASSWORD:?set ACS_POSTGRES_PASSWORD}}@postgres:5432/acs?sslmode=disable
       ACS_USP_CONTROLLER_ID: ${ACS_USP_CONTROLLER_ID:-uspc-containerized}
       ACS_USP_ALLOW_PLAINTEXT: "true"
+      # The ports above are published on the host's loopback only; inside
+      # the container uspc listens on every interface, so name the Docker
+      # networks the published traffic arrives from (plaintext USP is
+      # refused beyond loopback without a restrictive allowlist).
+      ACS_USP_ALLOWED_CIDRS: ${ACS_USP_ALLOWED_CIDRS:-127.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
     depends_on:
       postgres:
         condition: service_healthy

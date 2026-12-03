@@ -283,6 +283,19 @@ func (m *MQTT) onPublish(_ *mqttserver.Client, _ packets.Subscription, pk packet
 		return
 	}
 
+	// One client connection is one agent. Without a certificate principal
+	// (lab) this is the only identity there is, so a connection that has
+	// spoken as one EndpointID may not switch to another.
+	m.mu.Lock()
+	existing, seen := m.conns[originClient.ID]
+	switched := seen && existing.client == originClient && existing.endpoint != decoded.From
+	m.mu.Unlock()
+	if switched {
+		m.log.Warn("mtp: MQTT client switched EndpointID mid-connection, disconnecting", "client", pk.Origin, "bound_endpoint", existing.endpoint, "claimed_endpoint", decoded.From)
+		_ = m.server.DisconnectClient(originClient, packets.CodeDisconnect)
+		return
+	}
+
 	conn := m.connFor(originClient, decoded.From, pk.ProtocolVersion, replyTopic, h)
 
 	h.OnRecord(Inbound{
@@ -417,7 +430,11 @@ func (h *allowlistHook) OnACLCheck(cl *mqttserver.Client, topic string, write bo
 		return true
 	}
 	if h.auth == nil {
-		return true
+		allowed := labTopicAllowed(h.controllerTopic, topic, write)
+		if !allowed && cl != nil {
+			h.log.Warn("mtp: MQTT lab topic ACL rejected", "client", cl.ID, "topic", topic, "write", write)
+		}
+		return allowed
 	}
 	p := h.principalFor(cl)
 	if p == nil {

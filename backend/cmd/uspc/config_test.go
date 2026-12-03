@@ -76,6 +76,8 @@ func TestPlaintextRequiresOptIn(t *testing.T) {
 		"ACS_USP_CONTROLLER_ID":   "ci-controller",
 		"ACS_USP_ALLOW_PLAINTEXT": "true",
 		"ACS_USP_POSTGRES_DSN":    "postgres://localhost/acs_test",
+		"ACS_USP_WS_ADDR":         "127.0.0.1:9877",
+		"ACS_USP_MQTT_ADDR":       "127.0.0.1:1883",
 	}), slog.Default())
 	if err != nil {
 		t.Fatalf("loadConfig() with ACS_USP_ALLOW_PLAINTEXT=true = %v, want nil error", err)
@@ -96,6 +98,8 @@ func validUspcConfigEnv() map[string]string {
 		"ACS_USP_CONTROLLER_ID":   "ci-controller",
 		"ACS_USP_ALLOW_PLAINTEXT": "true",
 		"ACS_USP_POSTGRES_DSN":    "postgres://localhost/acs_test",
+		"ACS_USP_WS_ADDR":         "127.0.0.1:9877",
+		"ACS_USP_MQTT_ADDR":       "127.0.0.1:1883",
 	}
 }
 
@@ -222,11 +226,48 @@ func TestPostgresDSNRequired(t *testing.T) {
 		"ACS_USP_CONTROLLER_ID":   "ci-controller",
 		"ACS_USP_ALLOW_PLAINTEXT": "true",
 		"ACS_USP_POSTGRES_DSN":    "postgres://localhost/acs_test",
+		"ACS_USP_WS_ADDR":         "127.0.0.1:9877",
+		"ACS_USP_MQTT_ADDR":       "127.0.0.1:1883",
 	}), slog.Default())
 	if err != nil {
 		t.Fatalf("loadConfig() with ACS_USP_POSTGRES_DSN set = %v, want nil error", err)
 	}
 	if cfg.PostgresDSN != "postgres://localhost/acs_test" {
 		t.Errorf("cfg.PostgresDSN = %q, want the configured DSN", cfg.PostgresDSN)
+	}
+}
+
+// Plaintext USP has no client identity at all, so a lab listener reachable
+// from any network lets anyone register as a pre-registered device or forge
+// its replies (security review, batch 1, finding 1). Plaintext is allowed
+// only on loopback, or behind a non-universal ACS_USP_ALLOWED_CIDRS.
+func TestPlaintextOnPublicAddressRequiresAllowedCIDRs(t *testing.T) {
+	cases := []struct {
+		name    string
+		env     map[string]string
+		wantErr bool
+	}{
+		{"default addresses, no CIDRs", map[string]string{}, true},
+		{"wildcard MQTT only", map[string]string{"ACS_USP_WS_ADDR": "127.0.0.1:9877", "ACS_USP_MQTT_ADDR": "0.0.0.0:1883"}, true},
+		{"universal CIDR", map[string]string{"ACS_USP_ALLOWED_CIDRS": "0.0.0.0/0"}, true},
+		{"loopback only", map[string]string{"ACS_USP_WS_ADDR": "127.0.0.1:9877", "ACS_USP_MQTT_ADDR": "localhost:1883"}, false},
+		{"IPv6 loopback", map[string]string{"ACS_USP_WS_ADDR": "[::1]:9877", "ACS_USP_MQTT_ADDR": "[::1]:1883"}, false},
+		{"public with CIDRs", map[string]string{"ACS_USP_ALLOWED_CIDRS": "198.51.100.0/24"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := map[string]string{
+				"ACS_USP_CONTROLLER_ID":   "ci-controller",
+				"ACS_USP_ALLOW_PLAINTEXT": "true",
+				"ACS_USP_POSTGRES_DSN":    "postgres://localhost/acs_test",
+			}
+			for k, v := range tc.env {
+				env[k] = v
+			}
+			_, err := loadConfig(mapGetenv(env), slog.Default())
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("loadConfig err = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
 	}
 }

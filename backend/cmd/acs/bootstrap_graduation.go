@@ -27,7 +27,7 @@ const (
 )
 
 type bootstrapEnsureDevice func(context.Context, cwmp.DeviceID, string) (*devices.Device, error)
-type bootstrapEnsurePendingCredential func(context.Context, string) (*credentials.Credential, error)
+type bootstrapEnsurePendingCredential func(context.Context, string) (*credentials.Credential, bool, error)
 type bootstrapCredentialByID func(context.Context, string) (*credentials.Credential, error)
 type bootstrapDeviceByID func(context.Context, string) (*devices.Device, error)
 
@@ -283,10 +283,18 @@ func handleBootstrapGraduationInform(w http.ResponseWriter, r *http.Request, raw
 		return
 	}
 
-	cred, err := deps.ensurePending(r.Context(), device.ID)
+	cred, replaced, err := deps.ensurePending(r.Context(), device.ID)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
+	}
+	if replaced {
+		// Normal when a device retries bootstrap; repeated for one serial
+		// from different sources, it is someone racing the real router.
+		deps.log().Warn("bootstrap Inform replaced a pending credential", "device_id", device.ID, "oui_serial", device.OUISerial, "remote", r.RemoteAddr)
+		if deps.metrics != nil {
+			deps.metrics.CWMPAuthTotal.WithLabelValues("bootstrap_pending_replaced").Inc()
+		}
 	}
 
 	ns := cwmp.DetectCWMPNamespace(raw)

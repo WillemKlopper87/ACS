@@ -278,7 +278,10 @@ func (d DigestAuthenticator) Verify(r *http.Request) (ok bool, stale bool, ident
 // expired; and no replay — nc strictly increasing per nonce for
 // qop=auth, single-use for legacy non-qop responses.
 func (d DigestAuthenticator) verifyDigest(r *http.Request, rest string, now time.Time) (ok bool, stale bool, identity Identity) {
-	params := parseDigestParams(rest)
+	params, wellFormed := parseDigestParams(rest)
+	if !wellFormed {
+		return false, false, Identity{}
+	}
 	username := params["username"]
 	password, deviceID, perDevice, found := d.passwordFor(username)
 	if !found {
@@ -496,15 +499,37 @@ func hashFuncFor(algorithm string) (fn func(string) string, ok bool) {
 
 var digestParamRE = regexp.MustCompile(`(\w+)=("([^"]*)"|[^,]*)`)
 
-func parseDigestParams(s string) map[string]string {
+// parseDigestParams reads the directives of a Digest Authorization header.
+// Directive names are case-insensitive (RFC 7616) and are returned in lower
+// case. ok is false when a directive appears twice: two readers of such a
+// header could disagree about, say, the username, so it is not used at all.
+func parseDigestParams(s string) (params map[string]string, ok bool) {
 	out := map[string]string{}
 	for _, m := range digestParamRE.FindAllStringSubmatch(s, -1) {
-		key := m[1]
+		key := strings.ToLower(m[1])
 		val := m[2]
 		if m[3] != "" || strings.HasPrefix(val, `"`) {
 			val = m[3]
 		}
+		if _, seen := out[key]; seen {
+			return nil, false
+		}
 		out[key] = strings.TrimSpace(val)
 	}
-	return out
+	return out, true
+}
+
+// DigestUsername returns the username of a Digest Authorization header,
+// read exactly as the verifier reads it. ok is false when the header is not
+// Digest or repeats a directive.
+func DigestUsername(header string) (username string, ok bool) {
+	parts := strings.SplitN(header, " ", 2)
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Digest") {
+		return "", false
+	}
+	params, ok := parseDigestParams(parts[1])
+	if !ok {
+		return "", false
+	}
+	return params["username"], true
 }

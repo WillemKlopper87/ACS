@@ -29,7 +29,11 @@ RUN npm run build
 FROM nginx:1.31.9-alpine3.24@sha256:fb4658584bd9a916ffb6f6e365f97c25cfdb2923801f551ea08356e695f14ff7
 # Take Alpine's security fixes as soon as they are published, without
 # waiting for the next nginx tag (Trivy fails CI on fixable HIGH/CRITICAL).
-RUN apk upgrade --no-cache
+# Docker caches this layer by its command text, so on a build host it would
+# otherwise keep the packages from the first build for ever. Pass the date
+# (scripts/ci-local.sh does) so it reruns at least daily.
+ARG APK_UPGRADE_DATE=unset
+RUN echo "apk upgrade for ${APK_UPGRADE_DATE}" && apk upgrade --no-cache
 # Re-declared: an ARG from an earlier stage is not in scope here. This is
 # deliberately the *same* argument the bundle was built with above,
 # because the CSP below must name exactly the origin that JS will call.
