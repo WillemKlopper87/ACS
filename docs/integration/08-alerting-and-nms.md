@@ -39,6 +39,8 @@ Device faults are persisted in TMF688 and the corresponding alarm is persisted i
 
 Use the TMF representation's `accountId`, `deviceId`, `sourceKey`, alarm severity, state, `raisedAt`, and `clearedAt` to create and close an NMS incident. Recovery creates a `DeviceRecovered` TMF688 event and clears the durable TMF642 alarm. Do not use the body alone as a deduplication key.
 
+An integration that posts its own events (`POST /tmf-api/eventManagement/v4/event`) or alarms (`POST /tmf-api/alarmManagement/v4/alarm`) may name a `deviceId` (the ACS device ID) and a `serviceId` (a TMF640 service ID) only when they are currently mapped to its `accountId`, and the service to that device when both are given. Anything else, including an ID that does not exist or is not a UUID, is answered `400 ErrInvalidRequest` with the same message.
+
 ## Alertmanager integration
 
 Set `ACS_ALERT_WEBHOOK_URL` before starting the infrastructure stack. Compose substitutes it into Alertmanager at startup:

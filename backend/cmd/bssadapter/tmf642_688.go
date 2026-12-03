@@ -345,13 +345,33 @@ func (h *handler) patchTMF642Alarm(w http.ResponseWriter, r *http.Request) {
 // be: enough for an unsynchronised sender, too little to stay "newest".
 const maxEventClockSkew = 5 * time.Minute
 
+// eventSubjectAllowed refuses an event or alarm whose deviceId or
+// serviceId is not currently mapped to its account (security review, batch
+// 2): otherwise a client could attach its event to another ISP's device,
+// and into that ISP's alarms and incidents. A device of another customer
+// and one that does not exist get the same answer.
+func (h *handler) eventSubjectAllowed(w http.ResponseWriter, r *http.Request, accountID, deviceID, serviceID string) bool {
+	ok, err := h.mappings.SubjectMappedToAccount(r.Context(), accountID, deviceID, serviceID)
+	if err != nil {
+		h.logger.Error("failed to check TMF event subject", "err", err)
+		writeError(w, 500, "ErrInternal", "internal error")
+		return false
+	}
+	if !ok {
+		writeError(w, 400, "ErrInvalidRequest", "deviceId and serviceId must name a device and service currently mapped to accountId")
+		return false
+	}
+	return true
+}
+
 func (h *handler) createTMF688Event(w http.ResponseWriter, r *http.Request) {
 	var req tmf688EventRequest
 	if json.NewDecoder(r.Body).Decode(&req) != nil || strings.TrimSpace(req.SourceKey) == "" || strings.TrimSpace(req.EventType) == "" {
 		writeError(w, 400, "ErrInvalidRequest", "sourceKey and eventType are required")
 		return
 	}
-	if !h.authorizeTMF(w, r, bss.ScopeTMFWrite, strings.TrimSpace(req.AccountID)) {
+	req.AccountID, req.DeviceID, req.ServiceID = strings.TrimSpace(req.AccountID), strings.TrimSpace(req.DeviceID), strings.TrimSpace(req.ServiceID)
+	if !h.authorizeTMF(w, r, bss.ScopeTMFWrite, req.AccountID) || !h.eventSubjectAllowed(w, r, req.AccountID, req.DeviceID, req.ServiceID) {
 		return
 	}
 	at := time.Now().UTC()
@@ -398,7 +418,8 @@ func (h *handler) createTMF642Alarm(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "ErrInvalidRequest", "sourceKey, alarmType, and perceivedSeverity are required")
 		return
 	}
-	if !h.authorizeTMF(w, r, bss.ScopeTMFWrite, strings.TrimSpace(req.AccountID)) {
+	req.AccountID, req.DeviceID, req.ServiceID = strings.TrimSpace(req.AccountID), strings.TrimSpace(req.DeviceID), strings.TrimSpace(req.ServiceID)
+	if !h.authorizeTMF(w, r, bss.ScopeTMFWrite, req.AccountID) || !h.eventSubjectAllowed(w, r, req.AccountID, req.DeviceID, req.ServiceID) {
 		return
 	}
 	allowed := map[string]bool{"critical": true, "major": true, "minor": true, "warning": true, "indeterminate": true}

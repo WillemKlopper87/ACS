@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -39,6 +40,51 @@ type ServiceProblemRecord struct {
 	RelatedEventIDs, AffectedResourceIDs                                             []string
 	Impact, Severity, RootCause                                                      string
 	ResolutionDate                                                                   *time.Time
+}
+
+// SubjectMappedToAccount reports whether deviceID and serviceID, each of
+// which may be empty, name what an event or alarm reported for accountID
+// may be about: a device currently mapped to that account (as the caller
+// resolves the ID), and a service (a mapping ID) that is one of the
+// account's current mappings, of that device when both are given. With no
+// account (a global client) they must name an existing device and
+// mapping. A malformed ID is simply not mapped, so the caller can answer
+// "not yours" and "does not exist" alike.
+func (r *Repository) SubjectMappedToAccount(ctx context.Context, accountID, deviceID, serviceID string) (bool, error) {
+	if deviceID == "" && serviceID == "" {
+		return true, nil
+	}
+	for _, id := range []string{deviceID, serviceID} {
+		if _, err := uuid.Parse(id); id != "" && (err != nil || len(id) != 36) {
+			return false, nil
+		}
+	}
+	var ok bool
+	if strings.TrimSpace(accountID) == "" {
+		err := r.db.QueryRowContext(ctx, `SELECT
+			($1 = '' OR EXISTS (SELECT 1 FROM devices WHERE id = NULLIF($1, '')::uuid)) AND
+			($2 = '' OR EXISTS (SELECT 1 FROM account_device_mappings WHERE id = NULLIF($2, '')::uuid AND ($1 = '' OR device_id = NULLIF($1, '')::uuid)))`,
+			deviceID, serviceID).Scan(&ok)
+		if err != nil {
+			return false, fmt.Errorf("check event subject: %w", err)
+		}
+		return ok, nil
+	}
+	accountKey, err := accounts.Resolve(ctx, r.db, accountID)
+	if err != nil {
+		return false, err
+	}
+	if accountKey == accounts.None {
+		return false, nil
+	}
+	err = r.db.QueryRowContext(ctx, `SELECT
+		($2 = '' OR EXISTS (SELECT 1 FROM account_device_mappings WHERE account_key = $1::uuid AND device_id = NULLIF($2, '')::uuid AND unassigned_at IS NULL)) AND
+		($3 = '' OR EXISTS (SELECT 1 FROM account_device_mappings WHERE account_key = $1::uuid AND id = NULLIF($3, '')::uuid AND unassigned_at IS NULL AND ($2 = '' OR device_id = NULLIF($2, '')::uuid)))`,
+		accountKey, deviceID, serviceID).Scan(&ok)
+	if err != nil {
+		return false, fmt.Errorf("check event subject: %w", err)
+	}
+	return ok, nil
 }
 
 func (r *Repository) CreateEvent(ctx context.Context, sourceKey, accountID, deviceID, serviceID, eventType string, payload json.RawMessage, at time.Time) (*EventRecord, error) {
