@@ -6,9 +6,13 @@ import (
 	"crypto/rand"
 	"crypto/sha1"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
+	"strings"
+	"syscall"
 	"time"
 )
 
@@ -57,27 +61,76 @@ func BuildAnnexGDatagram(addr, username, password string, now time.Time) []byte 
 		addr, ts, id, username, cn, sig, addr))
 }
 
+// ErrBlockedByPolicy marks a UDP Connection Request refused because its
+// target is outside the outbound network policy. Callers map it to
+// OutcomeBlockedByPolicy.
+var ErrBlockedByPolicy = errors.New("udp connection request target blocked by network policy")
+
+// ParseUDPAddress validates a CPE-reported UDPConnectionRequestAddress.
+// Only a literal IP:port is accepted: the value is the reflexive address
+// the CPE learned via STUN, which is always an IP, and a hostname would
+// need a DNS lookup whose answer the CPE's operator controls. IPv4-mapped
+// IPv6 addresses are unmapped so policy checks see the IPv4 address, and
+// zoned (scoped) IPv6 addresses are refused.
+func ParseUDPAddress(s string) (netip.AddrPort, error) {
+	ap, err := netip.ParseAddrPort(strings.TrimSpace(s))
+	if err != nil {
+		return netip.AddrPort{}, fmt.Errorf("UDP connection request address must be a literal IP:port: %w", err)
+	}
+	if ap.Addr().Zone() != "" {
+		return netip.AddrPort{}, fmt.Errorf("UDP connection request address must not carry an IPv6 zone")
+	}
+	if ap.Port() == 0 {
+		return netip.AddrPort{}, fmt.Errorf("UDP connection request address has port 0")
+	}
+	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()), nil
+}
+
 // SendUDP sends the Annex G wake-up datagram to addr. It reports only
 // that the datagrams left this host — UDP gives no delivery signal; the
 // caller must watch for the CPE's subsequent Inform (EventCode 6).
-func SendUDP(ctx context.Context, addr, username, password string) error {
+//
+// addr is CPE-controlled, and the datagram carries the Connection
+// Request username and an HMAC keyed by its password, so checkIP (the
+// outbound network policy, e.g. netguard.Policy.CheckIP) is required: it
+// is applied to the parsed address before dialling and again on the
+// literal address at dial time. A nil checkIP is refused rather than
+// treated as "no policy". A refusal wraps ErrBlockedByPolicy.
+func SendUDP(ctx context.Context, addr, username, password string, checkIP func(net.IP) error) error {
 	if addr == "" {
 		return fmt.Errorf("no UDP connection request address")
 	}
-	if _, _, err := net.SplitHostPort(addr); err != nil {
-		return fmt.Errorf("invalid UDP connection request address %q: %w", addr, err)
+	if checkIP == nil {
+		return fmt.Errorf("no network policy for the UDP connection request")
 	}
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "udp", addr)
+	ap, err := ParseUDPAddress(addr)
 	if err != nil {
-		return fmt.Errorf("udp dial %s: %w", addr, err)
+		return err
+	}
+	if err := checkIP(net.IP(ap.Addr().AsSlice())); err != nil {
+		return fmt.Errorf("%w: %v", ErrBlockedByPolicy, err)
+	}
+	target := ap.String()
+	d := net.Dialer{Control: func(_, address string, _ syscall.RawConn) error {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return fmt.Errorf("%w: split dial address %q: %v", ErrBlockedByPolicy, address, err)
+		}
+		if err := checkIP(net.ParseIP(host)); err != nil {
+			return fmt.Errorf("%w: %v", ErrBlockedByPolicy, err)
+		}
+		return nil
+	}}
+	conn, err := d.DialContext(ctx, "udp", target)
+	if err != nil {
+		return fmt.Errorf("udp dial %s: %w", target, err)
 	}
 	defer conn.Close()
 
-	payload := BuildAnnexGDatagram(addr, username, password, time.Now())
+	payload := BuildAnnexGDatagram(target, username, password, time.Now())
 	for i := 0; i < udpSendCount; i++ {
 		if _, err := conn.Write(payload); err != nil {
-			return fmt.Errorf("udp send %s: %w", addr, err)
+			return fmt.Errorf("udp send %s: %w", target, err)
 		}
 		if i < udpSendCount-1 {
 			select {

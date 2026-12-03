@@ -3,9 +3,11 @@ package main
 import (
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"acs/internal/connreq"
 	"acs/internal/netguard"
@@ -54,5 +56,43 @@ func TestConnectionRequestWorker_NetworkPolicyRejectsHostOutsideAllowlist(t *tes
 	got := w.attemptGET(t.Context(), "http://8.8.8.8/cwmp", "", "")
 	if got != connreq.OutcomeBlockedByPolicy {
 		t.Errorf("attemptGET() = %q, want %q", got, connreq.OutcomeBlockedByPolicy)
+	}
+}
+
+// TestConnectionRequestWorker_AnnexGRespectsNetworkPolicy: the UDP path
+// must be held to the same device-network policy as the HTTP path. A CPE
+// reporting a loopback or cloud-metadata UDPConnectionRequestAddress gets
+// BLOCKED_BY_POLICY and no datagram is sent; a hostname is refused too.
+func TestConnectionRequestWorker_AnnexGRespectsNetworkPolicy(t *testing.T) {
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+
+	w := &connectionRequestWorker{
+		logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		netPolicy: netguard.Policy{},
+	}
+	for _, addr := range []string{pc.LocalAddr().String(), "169.254.169.254:80"} {
+		if got := w.sendAnnexG(t.Context(), addr, "user", "pass"); got != connreq.OutcomeBlockedByPolicy {
+			t.Errorf("sendAnnexG(%s) = %q, want %q", addr, got, connreq.OutcomeBlockedByPolicy)
+		}
+	}
+	if got := w.sendAnnexG(t.Context(), "localhost:30000", "user", "pass"); got == "" {
+		t.Error("sendAnnexG accepted a hostname target")
+	}
+	_ = pc.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	if n, _, err := pc.ReadFrom(make([]byte, 2048)); err == nil {
+		t.Fatalf("a %d-byte datagram reached a target the policy refuses", n)
+	}
+
+	cidrs, err := netguard.ParseCIDRList("10.0.0.0/8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.netPolicy = netguard.Policy{AllowedCIDRs: cidrs}
+	if got := w.sendAnnexG(t.Context(), "198.51.100.7:30000", "user", "pass"); got != connreq.OutcomeBlockedByPolicy {
+		t.Errorf("sendAnnexG(outside allowlist) = %q, want %q", got, connreq.OutcomeBlockedByPolicy)
 	}
 }

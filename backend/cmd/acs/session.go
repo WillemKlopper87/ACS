@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 
 	"acs/internal/captures"
+	"acs/internal/connreq"
 	"acs/internal/cwmp"
 	"acs/internal/devices"
 	"acs/internal/devices/adapters"
@@ -1003,12 +1004,22 @@ func extractConnectionRequestURL(list []cwmp.ParameterValueStruct) string {
 	return ""
 }
 
+// extractSTUNStatus reads the STUN/NAT parameters from an Inform. The
+// UDPConnectionRequestAddress is CPE-controlled and is later dialled by
+// cmd/api's Annex G path, so only a literal IP:port is kept (normalised);
+// anything else -- a hostname, a missing or zero port, garbage -- is
+// stored as empty, which clears the device's address rather than keeping
+// a stale one. cmd/api still applies the device-network policy at send
+// time; this is the first of the two checks, not the only one.
 func extractSTUNStatus(list []cwmp.ParameterValueStruct) (addr string, natDetected bool, ok bool) {
 	for _, p := range list {
 		switch p.Name {
 		case "Device.ManagementServer.UDPConnectionRequestAddress",
 			"InternetGatewayDevice.ManagementServer.UDPConnectionRequestAddress":
-			addr = p.Value
+			addr = ""
+			if ap, err := connreq.ParseUDPAddress(p.Value); err == nil {
+				addr = ap.String()
+			}
 			ok = true
 		case "Device.ManagementServer.NATDetected",
 			"InternetGatewayDevice.ManagementServer.NATDetected":

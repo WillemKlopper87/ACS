@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -260,14 +261,11 @@ func (w *connectionRequestWorker) process(ctx context.Context, job *jobs.Job) {
 // device is reached that way.
 func (w *connectionRequestWorker) attemptAnnexG(ctx context.Context, device *devices.Device, job *jobs.Job, udpAddr, username, password string, wait time.Duration) {
 	attemptedAt := time.Now().UTC()
-	sendCtx, cancel := context.WithTimeout(ctx, connReqGETTimeout)
-	err := connreq.SendUDP(sendCtx, udpAddr, username, password)
-	cancel()
-	if err != nil {
-		w.logger.Warn("annex g udp connection request failed to send", "err", err, "device_id", device.ID, "job_id", job.ID)
-		_ = w.devices.RecordConnectionRequestAttempt(ctx, device.ID, connreq.OutcomeUDPSendFailed, "")
-		_ = w.jobs.MarkFailed(ctx, job.ID, "", connreq.OutcomeUDPSendFailed)
-		w.audit(ctx, device.ID, job, connreq.OutcomeUDPSendFailed)
+	if outcome := w.sendAnnexG(ctx, udpAddr, username, password); outcome != "" {
+		w.logger.Warn("annex g udp connection request not sent", "outcome", outcome, "device_id", device.ID, "job_id", job.ID)
+		_ = w.devices.RecordConnectionRequestAttempt(ctx, device.ID, outcome, "")
+		_ = w.jobs.MarkFailed(ctx, job.ID, "", outcome)
+		w.audit(ctx, device.ID, job, outcome)
 		return
 	}
 	w.logger.Info("annex g udp connection request sent", "device_id", device.ID, "job_id", job.ID, "udp_addr", udpAddr)
@@ -295,6 +293,30 @@ func (w *connectionRequestWorker) attemptAnnexG(ctx context.Context, device *dev
 	w.logger.Warn("annex g connection request timed out waiting for inform", "device_id", device.ID, "job_id", job.ID)
 	w.audit(ctx, device.ID, job, connreq.OutcomeUDPNoInform)
 	w.tightenPeriodicInform(ctx, device)
+}
+
+// sendAnnexG sends the UDP wake-up under the same device-network policy
+// as the HTTP path (attemptGET): UDPConnectionRequestAddress is as CPE-
+// controlled as ConnectionRequestURL, and the datagram carries the CR
+// username and an HMAC keyed by the CR password. connreq.SendUDP accepts
+// only a literal IP:port and checks it before dialling and at dial time.
+// It returns "" when the datagrams were sent, otherwise the outcome:
+// OutcomeBlockedByPolicy for a refused target, OutcomeUDPSendFailed for
+// anything else.
+func (w *connectionRequestWorker) sendAnnexG(ctx context.Context, udpAddr, username, password string) string {
+	sendCtx, cancel := context.WithTimeout(ctx, connReqGETTimeout)
+	defer cancel()
+	err := connreq.SendUDP(sendCtx, udpAddr, username, password, w.netPolicy.CheckIP)
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, connreq.ErrBlockedByPolicy):
+		w.logger.Warn("annex g udp connection request target rejected by network policy", "err", err)
+		return connreq.OutcomeBlockedByPolicy
+	default:
+		w.logger.Warn("annex g udp connection request failed to send", "err", err)
+		return connreq.OutcomeUDPSendFailed
+	}
 }
 
 // tightenPeriodicInform queues a one-time SetParameterValues lowering a
