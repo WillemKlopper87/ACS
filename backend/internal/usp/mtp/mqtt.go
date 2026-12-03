@@ -82,6 +82,14 @@ type MQTTConfig struct {
 	// included) may take to deliver its CONNECT packet. Zero means
 	// defaultMQTTConnectTimeout.
 	ConnectTimeout time.Duration
+	// MaxPendingPerSource caps pre-CONNECT sockets from one source IP, so
+	// one host cannot hold every pending slot. Zero means
+	// defaultMQTTMaxPendingPerSource.
+	MaxPendingPerSource int
+	// MaxIdle bounds how long a connected client that asked for keepalive 0
+	// (no deadline at all in mochi) may stay silent before it is
+	// disconnected. Zero means defaultMQTTMaxIdle.
+	MaxIdle time.Duration
 }
 
 // Broker resource limits. mochi's own defaults are unlimited packet size
@@ -93,10 +101,12 @@ const (
 	// the same cap the WebSocket MTP puts on a USP record. mochi rejects
 	// a larger declared remaining length in ReadFixedHeader, before the
 	// body buffer is allocated.
-	mqttMaxPacketBytes            = defaultMaxRecordBytes
-	defaultMQTTMaxConnections     = 1024
-	defaultMQTTMaxPendingConnects = 64
-	defaultMQTTConnectTimeout     = 10 * time.Second
+	mqttMaxPacketBytes             = defaultMaxRecordBytes
+	defaultMQTTMaxConnections      = 1024
+	defaultMQTTMaxPendingConnects  = 64
+	defaultMQTTConnectTimeout      = 10 * time.Second
+	defaultMQTTMaxPendingPerSource = 8
+	defaultMQTTMaxIdle             = 10 * time.Minute
 )
 
 // MQTT is a Transport that serves the USP MQTT MTP binding on an
@@ -154,6 +164,12 @@ func NewMQTT(cfg MQTTConfig, log *slog.Logger) (*MQTT, error) {
 	if cfg.ConnectTimeout <= 0 {
 		cfg.ConnectTimeout = defaultMQTTConnectTimeout
 	}
+	if cfg.MaxPendingPerSource <= 0 {
+		cfg.MaxPendingPerSource = defaultMQTTMaxPendingPerSource
+	}
+	if cfg.MaxIdle <= 0 {
+		cfg.MaxIdle = defaultMQTTMaxIdle
+	}
 
 	caps := mqttserver.NewDefaultServerCapabilities()
 	caps.MaximumPacketSize = mqttMaxPacketBytes
@@ -187,7 +203,7 @@ func NewMQTT(cfg MQTTConfig, log *slog.Logger) (*MQTT, error) {
 	if err != nil {
 		return nil, fmt.Errorf("mtp: MQTT listen: %w", err)
 	}
-	var netLn net.Listener = newLimitListener(raw, cfg.MaxConnections, cfg.MaxPendingConnects, cfg.ConnectTimeout, log)
+	var netLn net.Listener = newLimitListener(raw, cfg.MaxConnections, cfg.MaxPendingConnects, cfg.MaxPendingPerSource, cfg.ConnectTimeout, cfg.MaxIdle, log)
 	if cfg.TLS != nil {
 		netLn = tls.NewListener(netLn, cfg.TLS)
 	}
@@ -634,14 +650,51 @@ func (c *mqttConn) Close(reason string) error {
 type limitListener struct {
 	net.Listener
 	maxOpen, maxPending int64
+	maxPendingPerSource int
 	connectTimeout      time.Duration
+	maxIdle             time.Duration
 	log                 *slog.Logger
 
 	open, pending atomic.Int64
+
+	mu              sync.Mutex
+	pendingBySource map[string]int
 }
 
-func newLimitListener(l net.Listener, maxOpen, maxPending int, connectTimeout time.Duration, log *slog.Logger) *limitListener {
-	return &limitListener{Listener: l, maxOpen: int64(maxOpen), maxPending: int64(maxPending), connectTimeout: connectTimeout, log: log}
+func newLimitListener(l net.Listener, maxOpen, maxPending, maxPendingPerSource int, connectTimeout, maxIdle time.Duration, log *slog.Logger) *limitListener {
+	return &limitListener{
+		Listener: l, maxOpen: int64(maxOpen), maxPending: int64(maxPending), maxPendingPerSource: maxPendingPerSource,
+		connectTimeout: connectTimeout, maxIdle: maxIdle, log: log, pendingBySource: make(map[string]int),
+	}
+}
+
+// sourceOf is the peer's IP, the unit the per-source pending cap counts.
+func sourceOf(c net.Conn) string {
+	addr := c.RemoteAddr().String()
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		return host
+	}
+	return addr
+}
+
+func (l *limitListener) takeSourceSlot(src string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.pendingBySource[src] >= l.maxPendingPerSource {
+		return false
+	}
+	l.pendingBySource[src]++
+	return true
+}
+
+func (l *limitListener) releaseSourceSlot(src string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if n := l.pendingBySource[src] - 1; n > 0 {
+		l.pendingBySource[src] = n
+	} else {
+		delete(l.pendingBySource, src)
+	}
 }
 
 func (l *limitListener) Accept() (net.Conn, error) {
@@ -663,24 +716,43 @@ func (l *limitListener) Accept() (net.Conn, error) {
 			_ = c.Close()
 			continue
 		}
+		src := sourceOf(c)
+		if !l.takeSourceSlot(src) {
+			l.pending.Add(-1)
+			l.open.Add(-1)
+			l.log.Debug("mtp: MQTT connection refused: per-source pre-CONNECT cap reached", "remote", c.RemoteAddr().String())
+			_ = c.Close()
+			continue
+		}
 		_ = c.SetDeadline(time.Now().Add(l.connectTimeout))
-		return &limitConn{Conn: c, l: l}, nil
+		return &limitConn{Conn: c, l: l, src: src}, nil
 	}
 }
 
 type limitConn struct {
 	net.Conn
 	l           *limitListener
+	src         string
 	connectOnce sync.Once
 	closeOnce   sync.Once
 }
 
 func (c *limitConn) connected() {
-	c.connectOnce.Do(func() { c.l.pending.Add(-1) })
+	c.connectOnce.Do(func() {
+		c.l.pending.Add(-1)
+		c.l.releaseSourceSlot(c.src)
+	})
 }
 
+// SetDeadline is how mochi applies a client's keepalive: it calls it after
+// CONNECT and after every packet read. Keepalive 0 means a zero time (no
+// deadline), which would let a silent client hold a connection slot
+// forever; it gets the listener's idle cap instead.
 func (c *limitConn) SetDeadline(t time.Time) error {
 	c.connected()
+	if t.IsZero() {
+		t = time.Now().Add(c.l.maxIdle)
+	}
 	return c.Conn.SetDeadline(t)
 }
 

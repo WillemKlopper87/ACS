@@ -269,3 +269,36 @@ func TestMQTTPendingConnectCapReleasedOverTLS(t *testing.T) {
 	}
 	_ = b.Close()
 }
+
+// TestMQTTPendingConnectCapPerSource: one source IP may hold at most
+// MaxPendingPerSource pre-CONNECT sockets, even with global slots free.
+func TestMQTTPendingConnectCapPerSource(t *testing.T) {
+	m := startLimitedMQTT(t, MQTTConfig{MaxPendingConnects: 10, MaxPendingPerSource: 2, ConnectTimeout: 30 * time.Second})
+	_ = dialMQTT(t, m)
+	_ = dialMQTT(t, m)
+	time.Sleep(100 * time.Millisecond)
+	c := dialMQTT(t, m)
+	if !closedWithin(t, c, 2*time.Second) {
+		t.Fatal("third pre-CONNECT socket from one source admitted over MaxPendingPerSource=2")
+	}
+}
+
+// TestMQTTZeroKeepaliveIsBounded: a client that connects with keepalive 0
+// (mochi sets no deadline) is disconnected after MaxIdle of silence rather
+// than holding its connection slot forever.
+func TestMQTTZeroKeepaliveIsBounded(t *testing.T) {
+	m := startLimitedMQTT(t, MQTTConfig{MaxIdle: 500 * time.Millisecond, ConnectTimeout: 30 * time.Second})
+	conn := dialMQTT(t, m)
+	pkt := buildMQTTConnectPacket("zero-keepalive")
+	pkt[10], pkt[11] = 0x00, 0x00 // keep alive: 0 (no deadline requested)
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	if _, err := conn.Write(pkt); err != nil {
+		t.Fatal(err)
+	}
+	if code := readMQTTConnackCode(t, conn); code != 0 {
+		t.Fatalf("CONNACK = %#x, want accepted", code)
+	}
+	if !closedWithin(t, conn, 5*time.Second) {
+		t.Fatal("silent keepalive-0 client was never disconnected")
+	}
+}
