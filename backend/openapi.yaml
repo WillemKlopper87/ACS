@@ -2390,7 +2390,7 @@ paths:
         "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Policy" } } } }
     get:
       tags: [Policies]
-      summary: List policies
+      summary: List policies (a secret parameter's desired_value is returned as ***REDACTED***; create refuses that mask as a value)
       responses:
         "200": { description: OK, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: "#/components/schemas/Policy" } } } } } } }
 
@@ -2661,7 +2661,7 @@ paths:
         "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/ConfigTemplate" } } } }
     get:
       tags: [Config Templates]
-      summary: List config templates
+      summary: List config templates (secret parameter values are returned as ***REDACTED***; create refuses that mask as a value)
       responses:
         "200": { description: OK, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: "#/components/schemas/ConfigTemplate" } } } } } } }
 

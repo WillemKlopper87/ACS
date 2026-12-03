@@ -28,3 +28,15 @@ func writeNames(p jobs.SetParameterPayload) []string {
 	}
 	return names
 }
+
+// refuseMaskedSecret answers 400 when a secret parameter's value is the
+// mask the API returns in its place (parameters.SecretRedacted): a
+// template or policy copied from a listing and saved again would
+// otherwise store, and later write to devices, the mask as the secret.
+func refuseMaskedSecret(w http.ResponseWriter, name, value string) bool {
+	if value != parameters.SecretRedacted || !parameters.IsSecretParameter(name) {
+		return false
+	}
+	http.Error(w, name+" is a secret and its value is masked in responses: send the value itself, not "+parameters.SecretRedacted, http.StatusBadRequest)
+	return true
+}
