@@ -730,6 +730,22 @@ func TestIntegration_TransferTokens(t *testing.T) {
 	if r := e.call("carol", "GET", "/api/v1/uploads/"+slot.ID+"/file", nil); r.code != 404 {
 		t.Errorf("carol fetch alice's file → %d, want 404", r.code)
 	}
+	// A config backup can hold the device's secrets: readonly, which
+	// cannot request one, cannot download one either, even in scope.
+	e.operator("rita", operators.RoleReadOnly, tenancy.Scope{Type: tenancy.ScopeCustomer, ID: custA})
+	if r := e.call("rita", "GET", "/api/v1/uploads/"+slot.ID+"/file", nil); r.code != 403 {
+		t.Errorf("readonly fetch file → %d, want 403", r.code)
+	}
+	// Each download is audited: who, which upload, which device; never
+	// the content.
+	var n int
+	var details string
+	if err := e.db.QueryRowContext(e.ctx, `SELECT count(*), COALESCE(max(details::text), '') FROM audit_log WHERE action = 'UploadDownloaded' AND device_id = $1`, devA).Scan(&n, &details); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 || !strings.Contains(details, slot.ID) || strings.Contains(details, "cfg\"") {
+		t.Errorf("download audit = %d %s, want one record naming the upload", n, details)
+	}
 }
 
 // TestIntegration_ConcurrentUploadPUTs is the P1.3/M-13 acceptance gate:

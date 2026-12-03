@@ -3234,7 +3234,7 @@ paths:
   /api/v1/uploads/{id}/file:
     get:
       tags: [Uploads]
-      summary: Download a received uploaded file's raw bytes
+      summary: Download a received uploaded file's raw bytes (upload.request permission; each download is audited as UploadDownloaded)
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses:
         "200": { description: The file, content: { application/octet-stream: { schema: { type: string, format: binary } } } }
