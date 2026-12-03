@@ -33,8 +33,8 @@ WARN
 
 # ensure_service_db_logins <repo-root> <secrets-file>
 # Runs before cmd/migrate: the roles must exist for migrate to grant them.
-# On success the secrets file is re-sourced so the per-service DSNs are in
-# this shell. Never fatal: on any problem the services keep the shared
+# On success the per-service DSN lines are loaded from the secrets file
+# into this shell. Never fatal: on any problem the services keep the shared
 # login and the warning says how to switch.
 ensure_service_db_logins() {
   local root="$1" secrets="$2"
@@ -50,8 +50,12 @@ ensure_service_db_logins() {
       # cmd/migrate runs right after this in start.sh and grants the
       # privileges, so the script's own migrate run is skipped.
       if ACS_SECRETS_FILE="$secrets" ACS_ROLES_SKIP_MIGRATE=1 bash "$root/scripts/db-service-roles.sh"; then
+        # Load only the four DSN lines: start.sh has already overridden
+        # some settings from the secrets file (loopback binds behind the
+        # lab front door and in production), and re-reading the whole file
+        # would undo that.
         # shellcheck disable=SC1090
-        source "$secrets"
+        source <(grep -E '^export ACS_(CWMP|API|BSS|USP)_POSTGRES_DSN=' "$secrets")
         if service_db_logins_configured; then
           return 0
         fi

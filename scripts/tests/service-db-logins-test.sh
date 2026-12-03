@@ -62,6 +62,19 @@ grep -q '^export ACS_POSTGRES_PASSWORD="ownerpw"' "$T/s2" || fail "owner passwor
 [ "$(stat -c %a "$T/s2")" = 600 ] || fail "perm"
 echo ok
 
+echo "== loading the new DSNs keeps start.sh's forced loopback binds"
+lab_file "$T/s5"; printf '%s
+' 'export ACS_DB_SERVICE_ROLES="1"' 'export ACS_API_ADDR=":8080"' 'export ACS_FRONTEND_BIND="0.0.0.0"' >> "$T/s5"; : > "$PSQL_LOG"
+out=$(env -i PATH="$T/bin:/usr/bin:/bin" HOME="$HOME" PSQL_LOG="$PSQL_LOG" bash -c '
+  set -euo pipefail
+  source "$1"; export ACS_API_ADDR="127.0.0.1:8080" ACS_FRONTEND_BIND="127.0.0.1"
+  source "$2/scripts/service-db-logins.sh"; ensure_service_db_logins "$2" "$1"
+  service_db_logins_configured || echo SHARED
+  echo "$ACS_API_ADDR $ACS_FRONTEND_BIND"
+' _ "$T/s5" "$R" 2>"$T/err" | tail -n1)
+[ "$out" = "127.0.0.1:8080 127.0.0.1" ] || { cat "$T/err"; fail "binds reset to: $out"; }
+echo ok
+
 echo "== already configured: nothing rotated"
 cp "$T/s2" "$T/s2.orig"; : > "$PSQL_LOG"
 out=$(run_ensure "$T/s2")
