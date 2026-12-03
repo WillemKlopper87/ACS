@@ -114,6 +114,19 @@ if [ -z "$PUBLIC_IP" ]; then
 fi
 echo "Public IP: $PUBLIC_IP"
 
+# The lab TLS front door (docs/LAB-TLS.md) is on when all four ACS_LAB_*
+# settings are present: start.sh then runs Caddy.
+lab_front_door_on() {
+  [ "$PROFILE" = "lab" ] && [ -n "${ACS_LAB_PUBLIC_FRONTEND_URL:-}" ] && [ -n "${ACS_LAB_PUBLIC_API_URL:-}" ] \
+    && [ -n "${ACS_LAB_PUBLIC_BSS_URL:-}" ] && [ -n "${ACS_LAB_TLS_EMAIL:-}" ]
+}
+# The host's IPv4 addresses other than loopback (on EC2: the private
+# address public traffic arrives on, and the Docker bridges Prometheus
+# scrapes through), space-separated.
+lab_cpe_bind_addrs() {
+  hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+(\.[0-9]+){3}$' | grep -v '^127\.' | tr '\n' ' ' | sed 's/ *$//' || true
+}
+
 if [ "$PROFILE" = "lab" ]; then
   if [ -n "${ACS_LAB_PUBLIC_FRONTEND_URL:-}" ] || [ -n "${ACS_LAB_PUBLIC_API_URL:-}" ]; then
     # The lab sits behind a TLS front door (docs/LAB-TLS-CLOUDFLARE.md): the
@@ -125,6 +138,24 @@ if [ "$PROFILE" = "lab" ]; then
     fi
     FRONTEND_PUBLIC_URL="${ACS_LAB_PUBLIC_FRONTEND_URL%/}"
     API_PUBLIC_URL="${ACS_LAB_PUBLIC_API_URL%/}"
+    if lab_front_door_on; then
+      # Caddy (started below) is the operators' only way in: keep the
+      # plain-HTTP API and console on loopback. This overrides the
+      # ACS_API_ADDR=":8080" that older secrets files persist. CPE file
+      # transfers keep their http://<ip>:8080 URLs through Caddy's
+      # CPE-only listener on the host's own addresses (Caddyfile.lab).
+      export ACS_API_ADDR="127.0.0.1:8080"
+      export ACS_FRONTEND_BIND="127.0.0.1"
+      if [ -z "${ACS_LAB_CPE_BIND:-}" ]; then
+        ACS_LAB_CPE_BIND="$(lab_cpe_bind_addrs)"
+      fi
+      if [ -z "$ACS_LAB_CPE_BIND" ]; then
+        echo "ERROR: could not list this host's IPv4 addresses (hostname -I) for the CPE file-transfer listener." >&2
+        echo "       Set ACS_LAB_CPE_BIND to the private IPv4 address(es), space-separated, and rerun." >&2
+        exit 1
+      fi
+      export ACS_LAB_CPE_BIND
+    fi
   else
     FRONTEND_PUBLIC_URL="http://$PUBLIC_IP:5173"
     API_PUBLIC_URL="http://$PUBLIC_IP:8080"
@@ -207,6 +238,17 @@ set_compose_env ACS_PROMETHEUS_CONFIG "$ACS_PROMETHEUS_CONFIG"
 echo "=== Stopping any previous ACS application processes ==="
 "$ROOT/scripts/stop.sh" || true
 sleep 1
+
+# A Caddy left running from a front-door start holds :8080 on the host's
+# addresses (its CPE file-transfer listener); with the front door now off
+# the API binds :8080 on all of them and would fail to start.
+if ! lab_front_door_on && command -v docker >/dev/null 2>&1; then
+  CADDY_ID="$(cd "$ROOT/infra" && docker compose --profile tls ps -q caddy 2>/dev/null || true)"
+  if [ -n "$CADDY_ID" ] && docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$CADDY_ID" 2>/dev/null | grep -q '^ACS_LAB_CPE_BIND=.'; then
+    echo "=== The TLS front door is off: stopping Caddy so the API can bind :8080 ==="
+    (cd "$ROOT/infra" && docker compose --profile tls stop caddy)
+  fi
+fi
 
 echo "=== Starting Postgres ==="
 (cd "$ROOT/infra" && docker compose up -d postgres)
@@ -382,14 +424,14 @@ nohup python3 "$ROOT/scripts/spa-server.py" 5173 "$ROOT/frontend/dist" "$API_PUB
 echo $! > "$LOG_DIR/frontend.pid"
 wait_url "frontend" "${ACS_HEALTH_FRONTEND_URL:-http://127.0.0.1:5173/}" "$LOG_DIR/frontend.pid"
 
-if [ "$PROFILE" = "lab" ] && [ -n "${ACS_LAB_PUBLIC_FRONTEND_URL:-}" ] && [ -n "${ACS_LAB_PUBLIC_API_URL:-}" ] \
-   && [ -n "${ACS_LAB_PUBLIC_BSS_URL:-}" ] && [ -n "${ACS_LAB_TLS_EMAIL:-}" ]; then
+if lab_front_door_on; then
   echo "=== Starting the TLS front door (Caddy, docs/LAB-TLS.md) ==="
   host_of() { python3 -c 'import sys; from urllib.parse import urlsplit; print(urlsplit(sys.argv[1]).hostname)' "$1"; }
   export ACS_LAB_FRONTEND_HOST="$(host_of "$ACS_LAB_PUBLIC_FRONTEND_URL")"
   export ACS_LAB_API_HOST="$(host_of "$ACS_LAB_PUBLIC_API_URL")"
   export ACS_LAB_BSS_HOST="$(host_of "$ACS_LAB_PUBLIC_BSS_URL")"
   (cd "$ROOT/infra" && docker compose --profile tls up -d caddy)
+  echo "API and console listen on 127.0.0.1 only; CPE file transfers reach the API through Caddy on $ACS_LAB_CPE_BIND:8080."
   echo "Caddy asks Let's Encrypt for $ACS_LAB_FRONTEND_HOST, $ACS_LAB_API_HOST and $ACS_LAB_BSS_HOST on first start;"
   echo "check 'docker compose --profile tls logs caddy' if https does not answer within a minute."
 fi

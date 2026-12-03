@@ -87,7 +87,7 @@ operator API, console, Grafana, or Prometheus.
 | `5222` | TCP | `<cpe-public-egress-cidrs>` | **XMPP** (Prosody, opt-in `ACS_XMPP_ENABLED=1`) — CPEs behind CGNAT hold an outbound session for TR-069 Annex K XMPP Connection Request. See `docs/XMPP-CONNECTION-REQUEST.md`. |
 | `9877` | TCP | `<usp-agent-cidrs>` | **USP WebSocket** — lab uses plaintext; production terminates TLS and authenticates a certificate-bound agent principal. |
 | `1883` / `8883` | TCP | `<usp-agent-cidrs>` | **USP MQTT** — `1883` is lab plaintext; production uses TLS on `8883`. Open only the one you use. |
-| `8080` | TCP | `<operator-cidr>` | **REST API** for the lab profile. Production binds it to loopback behind one authenticated HTTPS ingress. |
+| `8080` | TCP | `<operator-cidr>` | **REST API** for the lab profile. Production binds it to loopback behind one authenticated HTTPS ingress. With the lab TLS front door on (docs/LAB-TLS.md) the API is on loopback too and `:8080` serves only the CPE file-transfer routes, so open it to the CPEs instead. |
 | `5173` | TCP | `<operator-cidr>` | **Lab console**. Production binds it to loopback behind the same HTTPS origin as the API. |
 | `3000` / `9090` | TCP | `<operator-cidr>` | Optional direct Grafana/Prometheus access for a controlled lab. Prefer SSH tunnels; production forbids direct publication. |
 | `5432` | TCP | (none) | **PostgreSQL** — only for local connections; never expose to the internet. Leave closed. |

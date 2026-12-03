@@ -133,6 +133,9 @@ services:
       ACS_LAB_FRONTEND_HOST: ${ACS_LAB_FRONTEND_HOST:-}
       ACS_LAB_API_HOST: ${ACS_LAB_API_HOST:-}
       ACS_LAB_BSS_HOST: ${ACS_LAB_BSS_HOST:-}
+      # The host's non-loopback IPv4 addresses: the CPE file-transfer
+      # listener on :8080 binds them (the API itself is on 127.0.0.1:8080).
+      ACS_LAB_CPE_BIND: ${ACS_LAB_CPE_BIND:-}
     volumes:
       - ./ingress/Caddyfile.lab:/etc/caddy/Caddyfile:ro
       - acs_caddy_data:/data
